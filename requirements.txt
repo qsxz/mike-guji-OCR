@@ -1,0 +1,17 @@
+Flask>=3.1,<4
+Werkzeug>=3.1,<4
+requests>=2.32,<3
+urllib3>=2.2,<3
+certifi>=2024
+Pillow>=12,<13
+PyMuPDF>=1.27,<2
+Jinja2>=3.1,<4
+MarkupSafe>=3,<4
+click>=8.4,<9
+colorama>=0.4,<1
+blinker>=1.9,<2
+itsdangerous>=2.2,<3
+charset-normalizer>=3.4,<4
+idna>=3,<4
+pywebview>=5,<7
+pythonnet>=3.0,<4

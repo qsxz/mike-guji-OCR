@@ -1,0 +1,49 @@
+# Python/runtime
+.venv/
+.venv-gpu/
+__pycache__/
+*.py[cod]
+*.pyd
+*.so
+*.log
+
+# Credentials and private configuration
+.env
+.env.*
+*.key
+*.pem
+*.p12
+*.pfx
+credentials.json
+secrets.json
+config_*.json
+config_*.dat
+*_token*
+*_secret*
+*api_key*
+*apikey*
+
+# Local OCR/model and excluded modules
+batch_ocr/
+model_packages/
+models/
+tests/
+installer/
+build/
+build_*/
+dist/
+release/
+release_*/
+output/
+tmp/
+
+# User data and generated OCR exports
+data/
+logs/
+downloads/
+ocr_history/
+*.ocr.json
+*_OCR.*
+*_ocr.*
+*.bak
+*.bak.*
