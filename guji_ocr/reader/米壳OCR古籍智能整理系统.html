@@ -1,0 +1,2084 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="mike-ui-booting">
+<head>
+    <meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+    <meta http-equiv="Pragma" content="no-cache">
+    <meta http-equiv="Expires" content="0">
+    <link rel="icon" href="data:,">
+    <title>米壳OCR古籍智能整理系统</title>
+    <script id="mike-runtime-mode">
+        if (new URLSearchParams(location.search).get('quick_assistant') === '1') {
+            document.documentElement.classList.add('mike-quick-assistant');
+            // The assistant shares model/chat preferences, but its hidden
+            // reader scaffolding must not replace document auto-save data.
+            var popupSetItem = Storage.prototype.setItem;
+            var popupRemoveItem = Storage.prototype.removeItem;
+            var popupPreferenceKey = function(key) { return String(key) !== 'aiChatWindowState' && /chat|config|theme|nickname|avatar|auth|login|token/i.test(String(key)); };
+            Storage.prototype.setItem = function(key, value) { if (popupPreferenceKey(key)) popupSetItem.call(this, key, value); };
+            Storage.prototype.removeItem = function(key) { if (popupPreferenceKey(key)) popupRemoveItem.call(this, key); };
+            Storage.prototype.clear = function() {};
+        }
+        if (new URLSearchParams(location.search).get('quick_ai_tool') === '1') {
+            // An isolated UI context reuses the original OCR AI commands. Its
+            // temporary editor/history must never overwrite the user's data.
+            Storage.prototype.setItem = function() {};
+            Storage.prototype.removeItem = function() {};
+            Storage.prototype.clear = function() {};
+        }
+        if (new URLSearchParams(location.search).get('desktop') === '1') {
+            document.documentElement.classList.add('mike-desktop-shell');
+        }
+    </script>
+    <style id="mike-quick-assistant-style">
+        html.mike-quick-assistant body > :not(#aiChatWindow):not(.modal):not(#chatContextMenu):not(#aiNicknameTooltip):not(script):not(style){display:none!important}
+        html.mike-quick-assistant #aiChatWindow{display:grid!important;position:fixed!important;inset:0!important;width:100%!important;height:100%!important;min-width:0!important;max-width:none!important;transform:none!important;border:0!important;border-radius:0!important;box-shadow:none!important}
+        html.mike-quick-assistant #aiChatWindow>.resize-handle,html.mike-quick-assistant #aiChatWindow .chat-header-btn{display:none!important}
+        html.mike-quick-assistant #mikeStartupOverlay{display:none!important}
+    </style>
+    <script id="mike-external-document-prefetch">
+        (function () {
+            if (location.protocol !== 'http:' && location.protocol !== 'https:') return;
+            var query = new URLSearchParams(location.search);
+            var directToken = query.get('mike_open_token');
+            if (directToken) {
+                var directTicket = {
+                    token: directToken,
+                    fileName: query.get('mike_open_name') || 'document',
+                    mimeType: query.get('mike_open_mime') || 'application/octet-stream'
+                };
+                window.__mikeExternalDocumentPrefetch = (async function () {
+                    try {
+                        var directResponse = await fetch('/__mike/open-document/' + encodeURIComponent(directTicket.token), { cache: 'no-store' });
+                        if (!directResponse.ok) return { kind: 'retry', ticket: directTicket, status: directResponse.status };
+                        return { kind: 'document', ticket: directTicket, blob: await directResponse.blob() };
+                    } catch (error) {
+                        return { kind: 'retry', ticket: directTicket, error: String(error) };
+                    }
+                })();
+                return;
+            }
+            window.__mikeExternalDocumentPrefetch = (async function () {
+                try {
+                    var response = await fetch('/__mike/next-document', { cache: 'no-store' });
+                    if (response.status === 204) return { kind: 'empty' };
+                    if (response.status === 404 || response.status === 405) return { kind: 'unavailable' };
+                    if (!response.ok) return { kind: 'retry', status: response.status };
+                    var ticket = await response.json();
+                    try {
+                        var fileResponse = await fetch('/__mike/open-document/' + encodeURIComponent(ticket.token), { cache: 'no-store' });
+                        if (!fileResponse.ok) return { kind: 'retry', ticket: ticket, status: fileResponse.status };
+                        return { kind: 'document', ticket: ticket, blob: await fileResponse.blob() };
+                    } catch (error) {
+                        return { kind: 'retry', ticket: ticket, error: String(error) };
+                    }
+                } catch (error) {
+                    return { kind: 'retry', error: String(error) };
+                }
+            })();
+        })();
+    </script>
+    <link id="mike-tailwind-local-styles" rel="stylesheet" href="../assets/libs/tailwind.generated.css">
+    <link rel="stylesheet" href="../assets/libs/font-awesome/all.min.css">
+    <script>window.__mikePdfWorkerLocalAvailable = true;</script>
+    <style id="mike-startup-paint-guard">
+        html.mike-ui-booting body { visibility: hidden !important; }
+    </style>
+    <style id="mike-startup-overlay-style">
+        /* Keep the first paint intentional while dictionaries/configuration warm up. */
+        #mikeStartupOverlay {
+            position: fixed; inset: 0; z-index: 2147483000; display: flex;
+            align-items: center; justify-content: center; visibility: visible;
+            opacity: 1; pointer-events: auto; overflow: hidden;
+            background: radial-gradient(circle at 50% 38%, #fffaf0 0%, #f5e6c8 58%, #ead5aa 100%);
+            color: #4e342e; font-family: "Microsoft YaHei", "Noto Sans SC", sans-serif;
+            transition: opacity .32s ease, visibility .32s ease;
+        }
+        html:not(.mike-ui-booting) #mikeStartupOverlay {
+            opacity: 0; visibility: hidden; pointer-events: none;
+        }
+        html.mike-ui-booting #mikeStartupOverlay { visibility: visible !important; }
+        .mike-startup-card {
+            width: min(420px, calc(100vw - 40px)); box-sizing: border-box;
+            padding: 34px 36px 30px; border: 1px solid rgba(196,169,125,.72);
+            border-radius: 22px; background: rgba(255,250,240,.88);
+            box-shadow: 0 18px 50px rgba(96,66,36,.18), 0 2px 8px rgba(96,66,36,.08);
+            text-align: center; backdrop-filter: blur(8px);
+        }
+        .mike-startup-mark {
+            position: relative; width: 76px; height: 76px; margin: 0 auto 18px;
+            display: grid; place-items: center; border-radius: 24px;
+            color: #fff8e9; background: linear-gradient(145deg,#2d9b78,#16745f);
+            box-shadow: 0 10px 22px rgba(22,116,95,.24); font-size: 31px; font-weight: 800;
+        }
+        .mike-startup-mark::after {
+            content: ""; position: absolute; inset: -7px; border: 2px solid #ad8a55;
+            border-top-color: transparent; border-radius: 30px; animation: mikeStartupSpin 1.35s linear infinite;
+        }
+        .mike-startup-title { margin: 0; font-size: 21px; line-height: 1.4; font-weight: 700; letter-spacing: .02em; }
+        .mike-startup-status { margin: 12px 0 8px; font-size: 16px; font-weight: 600; letter-spacing: .04em; }
+        .mike-startup-status-dots { display: inline-flex; gap: 4px; margin-left: 3px; vertical-align: 2px; }
+        .mike-startup-status-dots i { width: 5px; height: 5px; border-radius: 50%; background: #ad8a55; opacity: .28; animation: mikeStartupDot 1.15s ease-in-out infinite; }
+        .mike-startup-status-dots i:nth-child(2) { animation-delay: .16s; }
+        .mike-startup-status-dots i:nth-child(3) { animation-delay: .32s; }
+        .mike-startup-hint { margin: 0; color: #8d6e63; font-size: 12px; line-height: 1.6; }
+        @keyframes mikeStartupSpin { to { transform: rotate(360deg); } }
+        @keyframes mikeStartupDot { 0%,100% { opacity: .28; transform: translateY(0); } 45% { opacity: 1; transform: translateY(-3px); } }
+        html.mike-startup-theme-dark #mikeStartupOverlay { background: radial-gradient(circle at 50% 38%, #334155 0%, #1e293b 58%, #0f172a 100%); color: #e2e8f0; }
+        html.mike-startup-theme-dark .mike-startup-card { background: rgba(30,41,59,.92); border-color: #475569; box-shadow: 0 18px 50px rgba(0,0,0,.35); }
+        html.mike-startup-theme-dark .mike-startup-hint { color: #94a3b8; }
+        html.mike-startup-theme-dark .mike-startup-mark::after { border-color: #94a3b8; border-top-color: transparent; }
+        html.mike-startup-theme-light #mikeStartupOverlay { background: radial-gradient(circle at 50% 38%, #ffffff 0%, #f8fafc 62%, #e2e8f0 100%); color: #1e293b; }
+        html.mike-startup-theme-light .mike-startup-card { background: rgba(255,255,255,.92); border-color: #cbd5e1; }
+        html.mike-startup-theme-light .mike-startup-hint { color: #64748b; }
+        html.mike-startup-theme-print #mikeStartupOverlay { background:#ffffff; color:#1f1f1f; }
+        html.mike-startup-theme-print .mike-startup-card { background:rgba(255,255,255,.96); border-color:#d1d1d1; box-shadow:0 18px 50px rgba(0,0,0,.10), 0 2px 8px rgba(0,0,0,.05); }
+        html.mike-startup-theme-print .mike-startup-mark { background:linear-gradient(145deg,#0f6cbd,#005a9e); color:#ffffff; box-shadow:0 10px 22px rgba(15,108,189,.22); border-radius:4px; }
+        html.mike-startup-theme-print .mike-startup-mark::after { border-color:#0f6cbd; border-top-color:transparent; }
+        html.mike-startup-theme-print .mike-startup-status-dots i { background:#0f6cbd; }
+        html.mike-startup-theme-print .mike-startup-hint { color:#616161; }
+        @media (prefers-reduced-motion: reduce) {
+            .mike-startup-mark::after, .mike-startup-status-dots i { animation: none; opacity: .72; }
+        }
+    </style>
+    <script id="mike-startup-paint-reveal">
+        (function () {
+            'use strict';
+            var startedAt = Date.now();
+            var revealed = false;
+            var startupReady = false;
+            var earlyTheme = 'print';
+            try {
+                var storedTheme = String(localStorage.getItem('ocrTheme') || '').toLowerCase();
+                if (storedTheme === 'light' || storedTheme === 'dark' || storedTheme === 'scholar' || storedTheme === 'print') earlyTheme = storedTheme;
+            } catch (_) {}
+            document.documentElement.classList.add('mike-startup-theme-' + earlyTheme);
+
+            function tailwindLayoutReady() {
+                if (!document.body || !window.getComputedStyle) return false;
+                var probe = document.createElement('div');
+                probe.className = 'bg-slate-50';
+                probe.setAttribute('aria-hidden', 'true');
+                probe.style.cssText = 'position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;pointer-events:none;';
+                // Probe outside body so the selected theme cannot override the
+                // utility class used to detect the generated Tailwind sheet.
+                document.documentElement.appendChild(probe);
+                var color = window.getComputedStyle(probe).backgroundColor.replace(/\s+/g, '');
+                probe.remove();
+                return color === 'rgb(248,250,252)' || color === 'rgba(248,250,252,1)';
+            }
+
+            function revealMainUi() {
+                if (revealed) return;
+                revealed = true;
+                document.documentElement.classList.remove('mike-ui-booting');
+                if (document.body) document.body.style.visibility = 'visible';
+            }
+
+            function waitForStyledUi() {
+                if (revealed) return;
+                if (tailwindLayoutReady() && startupReady) {
+                    requestAnimationFrame(function () {
+                        requestAnimationFrame(revealMainUi);
+                    });
+                    return;
+                }
+                if (Date.now() - startedAt >= 20000) {
+                    // A stale/partial package may omit the generated Tailwind
+                    // sheet. Reveal the UI, but enable the structural fallback
+                    // below so the reader does not collapse into a narrow toolbar.
+                    if (!tailwindLayoutReady()) {
+                        document.documentElement.classList.add('mike-tailwind-fallback');
+                        console.warn('[启动] 本地界面样式未加载，已启用布局兜底');
+                    }
+                    console.warn('[启动] 初始化等待超时，已强制显示主界面');
+                    revealMainUi();
+                    return;
+                }
+                setTimeout(waitForStyledUi, 50);
+            }
+
+            window.__mikeRevealMainUi = revealMainUi;
+            window.__mikeFinishStartup = function () {
+                startupReady = true;
+                waitForStyledUi();
+            };
+            document.addEventListener('DOMContentLoaded', waitForStyledUi, { once: true });
+            window.addEventListener('load', waitForStyledUi, { once: true });
+            setTimeout(waitForStyledUi, 0);
+        })();
+    </script>
+    <script>
+        // Capture browser-side failures before the rest of the application loads.
+        (function() {
+            var entries = [];
+            var maxEntries = 500;
+            function safeText(value) {
+                try {
+                    if (value && value.stack) return String(value.stack);
+                    if (typeof value === 'string') return value;
+                    return JSON.stringify(value);
+                } catch (e) { return String(value); }
+            }
+            function redact(text) {
+                return String(text || '')
+                    .replace(/(authorization\s*[:=]\s*(?:bearer|token)\s+)len=\d+\s+[^\s,;"']+/ig, '$1[REDACTED]')
+                    .replace(/(authorization\s*[:=]\s*(?:bearer|token)\s+)[^\s,;"']+/ig, '$1[REDACTED]')
+                    .replace(/(["']?(?:api[_ -]?key|access[_ -]?token|secret[_ -]?key|client[_ -]?(?:id|secret))["']?\s*:\s*["'])[^"']*(["'])/ig, '$1[REDACTED]$2')
+                    .replace(/((?:api[_ -]?key|access[_ -]?token|secret[_ -]?key|client[_ -]?(?:id|secret))\s*[:=]\s*)[^\s,;"']+/ig, '$1[REDACTED]')
+                    .replace(/([?&](?:access_token|api_key|client_id|client_secret|authorization|signature|key|token)=)[^&\s"']+/ig, '$1[REDACTED]');
+            }
+            function record(level, values) {
+                var parts = [];
+                for (var i = 0; i < values.length; i++) parts.push(safeText(values[i]));
+                entries.push('[' + new Date().toLocaleString() + '] [' + level + '] ' + redact(parts.join(' ')));
+                if (entries.length > maxEntries) entries.splice(0, entries.length - maxEntries);
+            }
+            window.__mikeClientRuntimeLogs = entries;
+            window.__mikeRecordRuntimeError = function() { record('ERROR', arguments); };
+            var originalError = console.error;
+            console.error = function() {
+                record('CONSOLE ERROR', arguments);
+                if (originalError) return originalError.apply(console, arguments);
+            };
+            window.addEventListener('error', function(event) {
+                record('WINDOW ERROR', [event.message || 'Unknown error', event.filename || '', 'line=' + (event.lineno || 0), event.error || '']);
+            });
+            window.addEventListener('unhandledrejection', function(event) {
+                record('UNHANDLED PROMISE', [event.reason || 'Unknown rejection']);
+            });
+        })();
+    </script>
+    <style>.hidden{display:none!important}html.mike-desktop-shell #ocrFullScreenBtn{display:none!important}#logoContainer{width:40px!important;height:40px!important;max-width:40px!important;max-height:40px!important;overflow:hidden!important;display:flex!important;align-items:center!important;justify-content:center!important;flex:0 0 40px!important}#logoContainer>div{width:40px!important;height:40px!important;display:flex!important;align-items:center!important;justify-content:center!important}#logoContainer svg{width:24px!important;height:24px!important;max-width:24px!important;max-height:24px!important;display:block!important;flex:0 0 24px!important}#logoContainer img{width:100%!important;height:100%!important;object-fit:cover!important;display:block!important}#ocrLeftContextMenu,#ocrRightContextMenu,#ocrEvalDividerContextMenu,#imageViewerModal,#configModal,#loginModal,#tocModal{display:none}#ocrToolPanel{position:fixed;top:0;right:0;bottom:0;left:0;display:none;flex-direction:column}.ocr-panel-content{flex:1;display:flex;overflow:hidden}.ocr-status-bar{height:24px;display:flex}.ocr-toolbar-bottom{display:flex}</style>
+    <style>
+        /* Critical structure used only when a stale package cannot load the generated Tailwind sheet. */
+        html.mike-tailwind-fallback .ocr-panel-content{display:flex!important;flex-direction:row!important;min-width:0;min-height:0;overflow:hidden}
+        html.mike-tailwind-fallback .ocr-left-pane{display:flex!important;flex:5.5 1 0!important;width:auto!important;min-width:0;min-height:0;flex-direction:column!important;overflow:hidden}
+        html.mike-tailwind-fallback .ocr-right-pane{display:flex!important;flex:4.5 1 0!important;width:auto!important;min-width:0;min-height:0;flex-direction:column!important;overflow:hidden}
+        html.mike-tailwind-fallback #ocrEditorContainer{display:flex!important;flex:1 1 auto!important;min-width:0;min-height:0;flex-direction:column!important;position:relative}
+        html.mike-tailwind-fallback #ocrToolbarBottom{display:flex!important;flex:0 0 auto!important;width:100%!important;box-sizing:border-box}
+        html.mike-tailwind-fallback #ocrToolbarContent{display:grid!important;grid-template-columns:minmax(0,1fr) 62px!important;gap:2px!important;align-items:stretch!important;flex:1 1 auto!important;min-width:0!important;width:100%!important}
+        html.mike-tailwind-fallback #ocrToolbarContent>div:first-child{display:flex!important;flex-direction:column!important;gap:7px!important;min-width:0!important}
+        html.mike-tailwind-fallback #ocrAiButtonRow,html.mike-tailwind-fallback #ocrConvButtonRow,html.mike-tailwind-fallback #ocrOcrServiceRow{display:grid!important;grid-template-columns:repeat(9,minmax(0,1fr))!important;gap:7px!important;min-width:0!important}
+        html.mike-tailwind-fallback #ocrToolbarContent button{box-sizing:border-box;min-width:0;white-space:nowrap}
+        html.mike-tailwind-fallback #ocrAiAssistantBtn{display:flex!important;min-width:48px!important;height:100%!important;flex-direction:column!important;align-items:center!important;justify-content:center!important}
+    </style>
+    <script>
+        // 浏览器兼容性检测（仅用var，兼容IE5+）
+        var _br = navigator.userAgent;
+        var _isIE = /*@cc_on!@*/false || !!document.documentMode;
+        var _isOldEdge = _br.indexOf('Edge/') > -1 && _br.indexOf('Edge/18') === -1;
+        var _noES6 = typeof Promise === 'undefined' || typeof Symbol === 'undefined';
+        if (_isIE || _noES6) {
+            document.write('<div style="position:fixed;top:0;left:0;width:100%;height:100%;background:#fff;z-index:999999;display:flex;align-items:center;justify-content:center;font-size:20px;padding:40px;text-align:center;color:#333;line-height:1.8"><div><h2 style="color:#dc2626;margin-bottom:16px;">浏览器不兼容</h2><p>当前浏览器版本过旧，无法运行此应用。</p><p>请使用 <b>Chrome</b>、<b>Edge</b> 或 <b>Firefox</b> 等现代浏览器。</p><p style="margin-top:16px;font-size:14px;color:#999">检测到: ' + _br.substring(0,120) + '</p></div></div>');
+        }
+        console.log('[浏览器] ' + _br);
+    </script>
+    <script>
+        // 编辑模式：'comment'(批注模式) 或 'revision'(修订模式)
+        let currentEditMode = 'comment';
+        
+        // 自定指令Prompt存储
+        let customPromptConfig = {
+            name: '自定指令',
+            prompt: ''
+        };
+
+        // 公共态度描述文本 - 用于所有Prompt，避免重复代码
+        const COMMON_ATTITUDE = "态度：保持客观、严谨，基于证据和逻辑。不要无条件赞同或奉承我的观点。识别并指出我可能的错误、逻辑漏洞和不准确的假设。当我出错时，解释为什么，并给出理由或证据。清晰区分事实、合理推断与不确定性。如果信息不确定或缺失，请明确说明。请提供推理过程，而不仅仅是结论。避免不必要的客套，但保持专业礼貌。";
+        
+        // 从localStorage加载自定指令配置
+        function loadCustomPromptConfig() {
+            // 使用 sGet 替代 localStorage.getItem，确保用户隔离
+            const saved = sGet('customPromptConfig');
+            if (saved) {
+                try {
+                    customPromptConfig = JSON.parse(saved);
+                    // 更新按钮名称
+                    updateCustomButtonDisplay();
+                } catch (e) {
+                    console.error('加载自定指令配置失败:', e);
+                }
+            }
+            
+            // 从v22_prompts同步自定指令Prompt（优先使用v22_prompts中的custom）
+            const v22Prompts = sGet('v22_prompts');
+            if (v22Prompts) {
+                try {
+                    const prompts = JSON.parse(v22Prompts);
+                    if (prompts.custom && prompts.custom.trim()) {
+                        customPromptConfig.prompt = prompts.custom;
+                        console.log('[loadCustomPromptConfig] 已从v22_prompts同步自定指令Prompt:', prompts.custom.substring(0, 50) + '...');
+                    }
+                } catch (e) {
+                    console.error('从v22_prompts加载自定指令失败:', e);
+                }
+            }
+        }
+
+        // 保存自定指令配置到localStorage
+        function saveCustomPromptConfig() {
+            sSet('customPromptConfig', JSON.stringify(customPromptConfig));
+        }
+
+        // 更新自定指令按钮名称显示
+        function updateCustomButtonDisplay() {
+            const btn = document.getElementById('btnCustomPrompt');
+            const nameInput = document.getElementById('customPromptNameInput');
+            if (btn && customPromptConfig.name) {
+                btn.textContent = customPromptConfig.name;
+            }
+            if (nameInput && customPromptConfig.name) {
+                nameInput.value = customPromptConfig.name;
+            }
+        }
+
+        // 更新自定指令按钮名称
+        function updateCustomButtonName(name) {
+            const newName = name.trim() || '自定指令';
+            customPromptConfig.name = newName;
+            saveCustomPromptConfig();
+
+            // 更新主页按钮文本
+            const btn = document.getElementById('btnCustomPrompt');
+            if (btn) {
+                btn.textContent = newName;
+            }
+
+            console.log('自定指令按钮已重命名为:', newName);
+        }
+
+        // 更新文件名显示并根据长度调整字号
+        function updateFileNameDisplay(fileName) {
+            const display = document.getElementById('fileNameDisplay');
+            if (!display) return;
+
+            display.innerText = fileName;
+
+            // 根据文件名长度设置 data-length 属性来调整字号
+            const length = fileName.length;
+            if (length > 40) {
+                display.setAttribute('data-length', 'very-long');
+            } else if (length > 25) {
+                display.setAttribute('data-length', 'long');
+            } else {
+                display.removeAttribute('data-length');
+            }
+        }
+
+        // 页面加载时初始化
+        document.addEventListener('DOMContentLoaded', function() {
+            loadCustomPromptConfig();
+        });
+        // Track open reader pages so closing the last MikeOCR window can stop
+        // the local background services. pagehide also fires on refresh; the
+        // server applies a short grace period and cancels shutdown on re-open.
+        (function() {
+            var resumedSessionId = new URLSearchParams(window.location.search).get('reader_session') || '';
+            var sessionId = /^[A-Za-z0-9_-]{16,128}$/.test(resumedSessionId)
+                ? resumedSessionId
+                : (window.crypto && typeof window.crypto.randomUUID === 'function'
+                    ? window.crypto.randomUUID()
+                    : (Date.now().toString(36) + '-' + Math.random().toString(36).slice(2) + '-' + Math.random().toString(36).slice(2)));
+            var closeSent = false;
+            var closeBody = JSON.stringify({ id: sessionId });
+            fetch('/__mike/reader-session', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: closeBody,
+                keepalive: true
+            }).catch(function() {});
+
+            function notifyReaderClosed() {
+                if (closeSent) return;
+                closeSent = true;
+                var body = new Blob([closeBody], { type: 'application/json' });
+                if (!navigator.sendBeacon || !navigator.sendBeacon('/__mike/reader-closed', body)) {
+                    fetch('/__mike/reader-closed', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: closeBody,
+                        keepalive: true
+                    }).catch(function() {});
+                }
+            }
+            window.addEventListener('pagehide', notifyReaderClosed);
+            window.addEventListener('beforeunload', notifyReaderClosed);
+        })();
+        // 安全启动模式：用于默认浏览器缓存/异常遮罩导致界面僵死时的自恢复。
+        (function() {
+            function recoverStuckBrowserUi() {
+                if (location.search.indexOf('safe=1') === -1) return;
+                ['resource-error-alert','ocrEvalScoreOverlay','ocrFindReplaceOverlay'].forEach(function(id) {
+                    var el = document.getElementById(id);
+                    if (el) el.remove();
+                });
+                ['configModal','imageViewerModal','tocModal','dictMaintainModal','promptMaintainModal','replacePhrasesModal'].forEach(function(id) {
+                    var el = document.getElementById(id);
+                    if (el) el.style.display = 'none';
+                });
+                document.body.style.cursor = 'default';
+                document.documentElement.style.cursor = 'default';
+                if (window.ocrState) window.ocrState.isResizing = false;
+            }
+            document.addEventListener('DOMContentLoaded', recoverStuckBrowserUi);
+            window.addEventListener('load', function() { setTimeout(recoverStuckBrowserUi, 300); });
+        })();
+        // 关闭/刷新时自动保存测评数据
+        window.addEventListener('beforeunload', function() {
+            if (ocrEvalState.mode === 'visible') ocrEvalSaveState();
+        });
+
+        (function() {
+            var offlineFallback = {
+                'https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js': '../assets/libs/mammoth.browser.min.js',
+                'https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js': '../assets/libs/html2pdf.bundle.min.js',
+                'https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js': '../assets/libs/html2canvas.min.js',
+                'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js': '../assets/libs/pdf.min.js',
+                'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js': '../assets/libs/pdf.worker.min.js',
+                'https://cdnjs.cloudflare.com/ajax/libs/diff_match_patch/20121119/diff_match_patch.js': '../assets/libs/diff_match_patch.js',
+                'https://cdn.jsdelivr.net/npm/marked/marked.min.js': '../assets/libs/marked.min.js',
+                'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js': '../assets/libs/jszip.min.js',
+                'https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js': '../assets/libs/pdf-lib.min.js',
+                'https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.0.6/purify.min.js': '../assets/libs/purify.min.js',
+                'https://cdn.jsdelivr.net/npm/@pdf-lib/fontkit@1.1.0/dist/fontkit.umd.min.js': '../assets/libs/fontkit.umd.min.js',
+                'https://cdn.jsdelivr.net/npm/opentype.js@1.3.4/dist/opentype.min.js': '../assets/libs/opentype.min.js'
+            };
+
+            window.usedLocalResources = false;
+            window.resourceLoadErrors = 0;
+            // 预计算CDN资源总数（排除js加载的worker和已本地化的fontkit）
+            window.totalResources = Object.keys(offlineFallback).filter(function(k) {
+                return k.indexOf('pdf.worker') === -1 && k.indexOf('fontkit') === -1;
+            }).length;
+            console.log('[资源加载] 共跟踪 ' + window.totalResources + ' 个CDN资源');
+
+            function showErrorAlert() {
+                var alertDiv = document.createElement('div');
+                alertDiv.id = 'resource-error-alert';
+                alertDiv.style.cssText = 'position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.8); display: flex; justify-content: center; align-items: center; z-index: 999999;';
+                alertDiv.innerHTML = '<div style="background: white; padding: 32px 40px; border-radius: 10px; text-align: center; max-width: 520px;"><h2 style="color: #dc2626; margin-bottom: 16px;">资源加载失败</h2><p style="font-size: 16px; margin-bottom: 14px;">部分外部库未能加载，相关导出或解析功能可能受影响。</p><p style="color: #666; font-size: 13px;margin-bottom:20px;">请连接网络，或补齐 libs 目录中的本地依赖。</p><button onclick="this.parentNode.parentNode.remove()" style="border:0;background:#4f46e5;color:white;border-radius:6px;padding:8px 18px;font-size:14px;cursor:pointer;">继续使用</button></div>';
+                document.body.appendChild(alertDiv);
+            }
+
+            function loadFallback(src) {
+                var fallbackSrc = offlineFallback[src];
+                if (fallbackSrc) {
+                    console.log('CDN加载失败，切换到本地资源:', fallbackSrc);
+                    window.usedLocalResources = true;
+                    var element;
+                    if (src.endsWith('.css')) {
+                        element = document.createElement('link');
+                        element.rel = 'stylesheet';
+                        element.href = fallbackSrc;
+                    } else {
+                        element = document.createElement('script');
+                        element.src = fallbackSrc;
+                    }
+                    element.onload = function() {
+                        console.log('本地资源加载成功:', fallbackSrc);
+                    };
+                    element.onerror = function() {
+                        console.log('本地资源加载失败:', fallbackSrc);
+                        window.resourceLoadErrors++;
+                        checkAllResourcesLoaded();
+                    };
+                    document.head.appendChild(element);
+                }
+            }
+
+            function checkAllResourcesLoaded() {
+                if (window.resourceLoadErrors >= window.totalResources) {
+                    setTimeout(function() {
+                        if (window.resourceLoadErrors >= window.totalResources) {
+                            showErrorAlert();
+                        }
+                    }, 3000);
+                }
+            }
+
+            function addErrorHandling() {
+                // 仅对CSS link等非阻塞资源附加onerror（脚本资源已由内联onerror处理）
+                var links = document.querySelectorAll('link[href]');
+                links.forEach(function(link) {
+                    var originalHref = link.getAttribute('href');
+                    if (offlineFallback[originalHref] && !link.getAttribute('onerror')) {
+                        link.onerror = function() {
+                            loadFallback(originalHref);
+                        };
+                    }
+                });
+            }
+
+            window.addEventListener('DOMContentLoaded', addErrorHandling);
+            // 暴露到全局，供内联onerror属性使用（在DOMContentLoaded之前即可捕获脚本错误）
+            window.loadFallback = loadFallback;
+            window.showErrorAlert = showErrorAlert;
+            window.checkAllResourcesLoaded = checkAllResourcesLoaded;
+        })();
+    </script>
+    <script>
+        // CDN非阻塞动态加载（含超时回退），避免阻塞脚本在网络受限环境下挂起
+        window._loadCdnScript = function(url, timeout) {
+            var s = document.createElement('script');
+            s.src = url;
+            var t = setTimeout(function() {
+                console.warn('[CDN] 超时: ' + url);
+                if (window.loadFallback) window.loadFallback(url);
+            }, timeout || 8000);
+            s.onload = function() { clearTimeout(t); };
+            s.onerror = function() { clearTimeout(t); if (window.loadFallback) window.loadFallback(url); };
+            document.head.appendChild(s);
+        };
+    </script>
+    <!-- Word Docx Support -->
+    <script>_loadCdnScript('https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js');</script>
+    <!-- HTML to PDF Export (Print Based) -->
+    <!-- Optional export library: loaded on demand by reader-core.js. -->
+    <!-- Optional export library: loaded on demand by reader-core.js. -->
+    <!-- PDF Reading Support -->
+    <script src="../assets/libs/pdf.min.js"></script>
+    <!-- PDF Creation Support -->
+    <!-- Optional export library: loaded on demand by reader-core.js. -->
+    <!-- PDF-S由本机服务嵌入并校验中文字体，不再加载浏览器fontkit。 -->
+    <!-- opentype.js for CJK font subsetting -->
+    <!-- Optional export library: loaded on demand by reader-core.js. -->
+    <!-- DOMPurify for XSS Protection -->
+    <script>_loadCdnScript('https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.0.6/purify.min.js');</script>
+    <!-- 天珎繁简异旧台字词表 -->
+    <script src="../shared/dict.js"></script>
+    <!-- Diff Match Patch for Comparison -->
+    <script>_loadCdnScript('https://cdnjs.cloudflare.com/ajax/libs/diff_match_patch/20121119/diff_match_patch.js');</script>
+    <!-- Business script moved to reader-core.js / reader-ocr.js / reader-tools.js. -->
+    <!-- Business script moved to reader-core.js / reader-ocr.js / reader-tools.js. -->
+    <!-- Polyfill for Array.prototype.at() - ES2022 feature not supported in older browsers -->
+    <script>
+        if (!Array.prototype.at) {
+            Array.prototype.at = function(index) {
+                if (index < 0) {
+                    return this[this.length + index];
+                }
+                return this[index];
+            };
+        }
+    </script>
+    <!-- Markdown Support -->
+    <script>_loadCdnScript('https://cdn.jsdelivr.net/npm/marked/marked.min.js');</script>
+    <!-- FontAwesome -->
+    <link rel="stylesheet" href="../assets/libs/font-awesome/all.min.css">
+    <!-- JSZip for creating DOCX -->
+    <!-- Optional export library: loaded on demand by reader-core.js. -->
+
+    <!-- 安全防护脚本：禁止右键、F12、查看源代码 (调试期间临时禁用) -->
+    <script>
+        /*
+        // 1. 禁止右键菜单
+        document.oncontextmenu = function (event) {
+            event.preventDefault();
+            return false;
+        };
+
+        // 2. 禁止常用快捷键
+        document.onkeydown = function (event) {
+            // F12
+            if (event.key === 'F12' || event.keyCode === 123) {
+                event.preventDefault();
+                return false;
+            }
+            // Ctrl+Shift+I, Ctrl+Shift+J, Ctrl+Shift+C (查看元素/控制台)
+            if (event.ctrlKey && event.shiftKey && (
+                event.key === 'I' || event.keyCode === 73 ||
+                event.key === 'J' || event.keyCode === 74 ||
+                event.key === 'C' || event.keyCode === 67
+            )) {
+                event.preventDefault();
+                return false;
+            }
+            // Ctrl+U (查看源代码)
+            if (event.ctrlKey && (event.key === 'U' || event.keyCode === 85)) {
+                event.preventDefault();
+                return false;
+            }
+            // Ctrl+S (保存网页)
+            if (event.ctrlKey && (event.key === 'S' || event.keyCode === 83)) {
+                event.preventDefault();
+                return false;
+            }
+        };
+        */
+
+        // 3. 强力反调试 (Anti-Debugging) - 终极版
+        (function() {
+            var _0x1 = performance.now();
+            // 使用构造函数生成 debugger，防止静态分析并隐藏源码位置
+            var _0x2 = new Function("debugger");
+            
+            // 周期性检查（暂时关闭）
+            // setInterval(function() {
+            //     var start = performance.now();
+            //     _0x2(); // 触发断点
+            //     var end = performance.now();
+            //     
+            //     // 1. 断点检测 (如果执行时间 > 100ms，说明被暂停了)
+            //     if (end - start > 100) {
+            //         wipe();
+            //     }
+            //     
+            //     // 2. 窗口尺寸检测 (针对 Docked DevTools)
+            //     // 如果外部尺寸和内部尺寸差值过大，通常意味着 DevTools 打开并停靠在侧边
+            //     if ((window.outerWidth - window.innerWidth > 160) || (window.outerHeight - window.innerHeight > 160)) {
+            //          wipe();
+            //     }
+            //     
+            // }, 500);
+
+            // 持续清空控制台 (调试期间临时关闭)
+            // setInterval(function() {
+            //     console.clear();
+            // }, 100);
+
+            function wipe() {
+                // 1. 清空页面
+                document.body.innerHTML = '<div style="background:black;color:red;height:100vh;display:flex;justify-content:center;align-items:center;font-size:3rem;font-weight:bold;">系统安全保护中 / Security Violation</div>';
+                // 2. 销毁数据
+                window.scToTcMap = null;
+                window.tcToScMap = null;
+                // 3. 尝试关闭
+                try{window.close()}catch(e){}
+            }
+        })();
+    </script>
+
+    <link rel="stylesheet" href="reader.css?v=split-3">
+
+
+
+<!-- Deferred in dependency order: declarations first, then shared state and initialization. -->
+    <script defer src="reader-ocr.js?v=split-3"></script>
+    <script defer src="reader-tools.js?v=split-3"></script>
+    <script defer src="reader-core.js?v=split-3"></script>
+<link rel="stylesheet" href="../quick_ocr/quick_ocr.css">
+<script defer src="../quick_ocr/quick_ocr_history.js"></script>
+<script defer src="../quick_ocr/quick_ocr.js"></script>
+<link rel="stylesheet" href="../pdf_editor/pdf_page_editor.css">
+<script defer src="../pdf_editor/pdf_page_editor.js"></script>
+<style id="mikePrintTheme">
+.theme-print #ocrResultEditor.ocr-interlinear-compact .note:not(.ocr-centerline-text){ color: #0f6cbd !important; }
+.theme-print #runtimeLogButton, .theme-print #aboutBtn{ background:#ffffff; color:#323130; border-color:#e1e1e1; }
+.theme-print #runtimeLogModal .runtime-log-card{ background:#ffffff; color:#1f1f1f; }
+.theme-print .runtime-log-sidebar, .theme-print .runtime-log-view-title{ background:#ffffff; color:#3b3a39; border-color:#ebebeb; }
+.theme-print .runtime-log-nav-item:hover{ background:#ffffff; }
+.theme-print .runtime-log-nav-item.selected{ background:#ffffff; color:#323130; }
+.theme-print #aboutModal .about-modal-card{ background:#ffffff; border-color:#e1e1e1; }
+.theme-print #aboutModal .about-tabs, .theme-print #aboutModal .about-modal-footer{ border-color:#ebebeb; }
+.theme-print #aboutModal .about-help-guide .help-intro{ background:#ffffff; border-color:#a6a6a6; color:#616161; }
+.theme-print #aboutModal .about-help-guide .help-note{ background:#ffffff; border-color:#e1e1e1; }
+.theme-print #aboutModal .about-help-guide h3{ border-color:#ebebeb; }
+.theme-print #aboutModal .about-feedback-thread-empty{ background:#ffffff; color:#616161; }
+.theme-print #aboutModal .about-feedback-record-head, .theme-print #aboutModal .about-feedback-record-body{ color:#323130; }
+.theme-print #aboutModal .about-feedback-reply{ background:#ffffff; color:#3b3a39; }
+.theme-print #aboutModal .about-action-btn.about-action-primary{ border-color:#0f6cbd; background:#0f6cbd; color:#fff; }
+.theme-print #aboutModal .about-action-btn.about-action-primary:hover{ border-color:#005a9e; background:#005a9e; color:#fff; }
+/* 书香主题适配 */
+        .theme-print #loginModal .login-card, .theme-print #loginModal .login-body{ background: #ffffff; }
+.theme-print #loginModal .login-field label{ color: #3b3a39; }
+.theme-print #loginModal .login-input-wrap input{
+            background: #ffffff; border-color: #e1e1e1; color: #1f1f1f;
+        }
+.theme-print #loginModal .login-input-wrap input:focus{
+            background: #ffffff; border-color: #005a9e; box-shadow: 0 0 0 3px rgba(15,108,189,0.18);
+        }
+.theme-print #loginModal .login-remember label{ color: #616161; }
+.theme-print #loginModal .btn-cancel{
+            background: #ffffff; color: #616161; border-color: #e1e1e1;
+        }
+.theme-print #loginModal .btn-login{
+            background: linear-gradient(135deg, #c42b1c, #c42b1c);
+            box-shadow: 0 4px 14px rgba(168,78,59,0.24);
+        }
+.theme-print .ocr-eval-divider-line.horizontal{ border-bottom-color: #c42b1c; }
+.theme-print .ocr-eval-divider-line.vertical{ border-right-color: #c42b1c; }
+.theme-print #toggleViewBtn i, .theme-print #toggleViewBtn svg{ color:#616161 !important; fill:#616161 !important; }
+/* 书香主题 */
+.theme-print .ocr-panel-content{ background:#ffffff !important; }
+.theme-print .ocr-left-pane{ background:#ffffff !important; border-right-color:#e1e1e1 !important; }
+.theme-print .ocr-right-pane{ background:#ffffff !important; }
+.theme-print .ocr-pane-header{ background:#ffffff !important; border-bottom-color:#e1e1e1 !important; }
+.theme-print .ocr-pane-title{ color:#1f1f1f !important; }
+.theme-print .ocr-toolbar-bottom{ background:#ffffff !important; border-top-color:#e1e1e1 !important; }
+.theme-print .ocr-toolbar-bottom button:not(#ocrAiAssistantBtn){ color:#1f1f1f !important; background:#ffffff !important; border-color:#e1e1e1 !important; }
+.theme-print .ocr-toolbar-bottom button:not(#ocrAiAssistantBtn):hover{ color:#0f6cbd !important; background:#ffffff !important; border-color:#c4c4c4 !important; }
+.theme-print button#ocrUniversalAiBtn.ocr-universal-ai-button{ color:#1f1f1f !important; background:#ffffff !important; border-color:#e1e1e1 !important; }
+.theme-print button#ocrUniversalAiBtn.ocr-universal-ai-button:hover{ color:#005a9e !important; background:#ffffff !important; border-color:#c4c4c4 !important; }
+.theme-print .ocr-editor-bottombar{ background:#ffffff; border-color:#e1e1e1; }
+.theme-print .ocr-status-bar{ background:#ffffff !important; border-top-color:#e1e1e1 !important; color:#616161 !important; }
+.theme-print .ocr-divider{ background:#ffffff !important; }
+.theme-print .ocr-divider::after{ background:#ffffff !important; }
+.theme-print .ocr-text-editor{ color:#1f1f1f !important; }
+.theme-print .ocr-text-editor.col2{ column-rule-color:#e1e1e1 !important; }
+.theme-print .ocr-btn-group{ background:#ffffff !important; border-color:#e1e1e1 !important; }
+.theme-print .ocr-btn-group-item{ border-right-color:#e1e1e1 !important; }
+.theme-print .ocr-btn-group-item:hover{ background:#ffffff !important; }
+.theme-print .ocr-split-button{ background:#ffffff !important; border-color:#e1e1e1 !important; }
+.theme-print .ocr-split-button-main{ color:#1f1f1f !important; border-right-color:#e1e1e1 !important; }
+.theme-print .ocr-split-button-arrow{ color:#616161 !important; }
+.theme-print .ocr-dropdown-content{ background:#ffffff !important; border-color:#e1e1e1 !important; }
+.theme-print .ocr-dropdown-item{ color:#1f1f1f !important; }
+.theme-print .ocr-dropdown-item:hover{ background:#ffffff !important; }
+.theme-print .ocr-context-menu{ background:#ffffff !important; border-color:#e1e1e1 !important; }
+.theme-print .ocr-context-menu-item{ color:#1f1f1f !important; }
+.theme-print .ocr-context-menu-item:hover{ background:#ffffff !important; color:#0f6cbd !important; }
+.theme-print .ocr-side-page-btn{ background:rgba(255,255,255,0.9) !important; border-color:rgba(209,209,209,0.7) !important; color:#616161 !important; }
+.theme-print .ocr-footer-item{ color:#616161 !important; }
+.theme-print ::-webkit-scrollbar-track{ background:#ffffff !important; }
+.theme-print ::-webkit-scrollbar-thumb{ background:#ffffff !important; }
+.theme-print ::-webkit-scrollbar-thumb:hover{ background:#d1d1d1 !important; }
+.theme-print .bg-white{ background:#ffffff !important; }
+.theme-print .bg-slate-50{ background:#ffffff !important; }
+.theme-print .bg-slate-50\/50{ background:rgba(255,255,255,0.9) !important; }
+.theme-print .bg-slate-100{ background:#ffffff !important; }
+.theme-print .bg-slate-200{ background:#ffffff !important; }
+/* 进度条轨道：白底 + 浅灰描边，避免与状态栏白底融为一体形成空白 */
+.theme-print .w-32.h-1\.5.bg-slate-200,
+.theme-print #ocrProgressBar.parent,
+.theme-print .ocr-status-bar .w-32.h-1\.5{ background:#ffffff !important; border:1px solid #d1d1d1 !important; box-sizing:border-box !important; }
+.theme-print #ocrProgressBar{ background:#0f6cbd !important; }
+.theme-print .text-slate-800{ color:#1f1f1f !important; }
+.theme-print .text-slate-700{ color:#323130 !important; }
+.theme-print .text-slate-600{ color:#3b3a39 !important; }
+.theme-print .text-slate-500{ color:#616161 !important; }
+.theme-print .text-slate-400{ color:#8a8a8a !important; }
+.theme-print .border-slate-200{ border-color:#e1e1e1 !important; }
+.theme-print .border-slate-300{ border-color:#d1d1d1 !important; }
+.theme-print .ocr-dropdown-content{ box-shadow:0 10px 15px -3px rgba(31,31,31,0.12) !important; }
+.theme-print #themeDropdown{ background:#ffffff !important; border-color:#e1e1e1 !important; }
+.theme-print #themeDropdown > div{ color:#1f1f1f !important; }
+.theme-print #themeDropdown > div:hover{ background:#ffffff !important; }
+.theme-print .modal-content{ background:#ffffff !important; border-color:#e1e1e1 !important; color:#1f1f1f !important; }
+.theme-print #configModal .config-service-title{ color:#323130; }
+.theme-print #ocrLargeViewer .ocr-large-viewer-btn{ background:#ffffff !important; border-color:#e1e1e1 !important; color:#323130 !important; }
+.theme-print #ocrLargeViewer{ background:#ffffff !important; border-color:#e1e1e1 !important; color:#1f1f1f !important; }
+.theme-print #ocrLargeViewerTitle{ background:#ffffff !important; border-bottom-color:#e1e1e1 !important; color:#1f1f1f !important; }
+.theme-print #ocrLargeViewerBody{ background:#ffffff !important; }
+.theme-print .modal-content input, .theme-print .modal-content select, .theme-print .modal-content textarea{ background:#ffffff !important; color:#1f1f1f !important; border-color:#e1e1e1 !important; }
+.theme-print .modal-content .text-slate-700{ color:#323130 !important; }
+.theme-print #aiChatWindow{ background:#ffffff !important; border-color:#e1e1e1 !important; }
+.theme-print #chatMessages{ background:#ffffff !important; }
+.theme-print #chatInput{ background:#ffffff !important; color:#1f1f1f !important; }
+.theme-print #chatInputContainer{ background:#ffffff !important; border-top-color:#e1e1e1 !important; }
+/* AI 助手完整主题适配：主页浮窗与 quick_assistant 独立窗口共用这组规则。
+   独立窗口首屏尚未把主题类同步到 body 时，使用启动阶段的 html 主题类兜底，
+   避免先闪现紫色再切换到书香/深色。 */
+.theme-print #aiChatWindow .chat-header, html.mike-startup-theme-print #aiChatWindow .chat-header{
+    background:#ffffff !important;
+    color:#1f1f1f !important;
+    border:1px solid #e1e1e1 !important;
+    border-bottom-color:#e1e1e1 !important;
+}
+.theme-print #aiChatWindow .chat-header .font-bold, html.mike-startup-theme-print #aiChatWindow .chat-header .font-bold{ color:#1f1f1f !important; }
+.theme-print #aiChatWindow .chat-header-btn, html.mike-startup-theme-print #aiChatWindow .chat-header-btn{ color:#616161 !important; }
+.theme-print #aiChatWindow .chat-header-btn:hover, html.mike-startup-theme-print #aiChatWindow .chat-header-btn:hover{ background:#eaf3fb !important; color:#0f6cbd !important; }
+.theme-print #aiChatWindow #chatHeaderAvatar, html.mike-startup-theme-print #aiChatWindow #chatHeaderAvatar{ background:#ffffff !important; border:1px solid #e1e1e1 !important; }
+.theme-print #aiChatWindow #chatHeaderAvatar i, html.mike-startup-theme-print #aiChatWindow #chatHeaderAvatar i{ color:#616161 !important; }
+.theme-print #aiChatWindow #aiNicknameDisplay, html.mike-startup-theme-print #aiChatWindow #aiNicknameDisplay{ background:#ffffff !important; border-color:#e1e1e1 !important; color:#1f1f1f !important; }
+.theme-print #aiChatWindow #aiNicknameDisplay:hover, html.mike-startup-theme-print #aiChatWindow #aiNicknameDisplay:hover{ color:#0f6cbd !important; }
+.theme-print #aiChatWindow #chatMessages, html.mike-startup-theme-print #aiChatWindow #chatMessages{ background:#ffffff !important; }
+.theme-print #aiChatWindow #chatMessages .bg-green-100, html.mike-startup-theme-print #aiChatWindow #chatMessages .bg-green-100{ background:#eaf3fb !important; border-color:#cfe2f5 !important; color:#1f1f1f !important; }
+.theme-print #aiChatWindow #chatMessages [class*="bg-[#fefaf0]"], html.mike-startup-theme-print #aiChatWindow #chatMessages [class*="bg-[#fefaf0]"]{ background:#ffffff !important; border-color:#ebebeb !important; color:#323130 !important; }
+.theme-print #aiChatWindow #chatMessages .bg-white, html.mike-startup-theme-print #aiChatWindow #chatMessages .bg-white{ background:#ffffff !important; border-color:#ebebeb !important; color:#3b3a39 !important; }
+.theme-print #aiChatWindow #chatInputContainer, html.mike-startup-theme-print #aiChatWindow #chatInputContainer{ background:#ffffff !important; border-top-color:#e1e1e1 !important; }
+.theme-print #aiChatWindow #chatModelDisplay, html.mike-startup-theme-print #aiChatWindow #chatModelDisplay{ background:#ffffff !important; border-color:#e1e1e1 !important; color:#323130 !important; }
+.theme-print #aiChatWindow #chatModelOptions, html.mike-startup-theme-print #aiChatWindow #chatModelOptions{ background:#ffffff !important; border-color:#e1e1e1 !important; color:#323130 !important; }
+.theme-print #aiChatWindow #chatInputContainer .border-slate-300, html.mike-startup-theme-print #aiChatWindow #chatInputContainer .border-slate-300{ border-color:#e1e1e1 !important; background:#ffffff !important; }
+.theme-print #aiChatWindow #chatInput, html.mike-startup-theme-print #aiChatWindow #chatInput{ background:#ffffff !important; color:#1f1f1f !important; }
+.theme-print #aiChatWindow #chatInput::placeholder, html.mike-startup-theme-print #aiChatWindow #chatInput::placeholder{ color:#999999 !important; }
+.theme-print #aiChatWindow #optimizePromptBtn, html.mike-startup-theme-print #aiChatWindow #optimizePromptBtn{ color:#0f6cbd !important; }
+.theme-print #aiChatWindow #chatInputContainer > .flex > button:last-child, html.mike-startup-theme-print #aiChatWindow #chatInputContainer > .flex > button:last-child{ background:#0f6cbd !important; color:#ffffff !important; }
+.theme-print #aiChatWindow #chatInputContainer > .flex > button:last-child:hover, html.mike-startup-theme-print #aiChatWindow #chatInputContainer > .flex > button:last-child:hover{ background:#005a9e !important; }
+.theme-print #aiChatWindow .chat-metadata, html.mike-startup-theme-print #aiChatWindow .chat-metadata{ color:#8a8a8a !important; }
+.theme-print .ocr-eval-summary th{ background:#ffffff !important; color:#444444 !important; }
+.theme-print .ocr-eval-panel{ background:#ffffff !important; }
+.theme-print .ocr-eval-col-header{ background:#ffffff !important; color:#444444 !important; border-color:#e1e1e1 !important; }
+.theme-print .ocr-eval-textarea{ background:#ffffff !important; color:#242424 !important; }
+.theme-print .ocr-eval-controls{ background:#ffffff !important; border-color:#e1e1e1 !important; }
+.theme-print .ocr-eval-card{ border-color:#e1e1e1 !important; background:#ffffff !important; }
+.theme-print .ocr-eval-card-header{ background:#ffffff !important; border-color:#e1e1e1 !important; }
+.theme-print .ocr-eval-conclusion{ background:#ffffff !important; border-color:#e1e1e1 !important; }
+.theme-print .ocr-eval-image-area{ background:#ffffff !important; }
+.theme-print .ocr-eval-img-toolbar{ background:#ffffff !important; border-color:#e1e1e1 !important; }
+.theme-print .ocr-eval-btn-secondary{ color:#1f1f1f !important; background:#ffffff !important; border-color:#e1e1e1 !important; }
+.theme-print .ocr-eval-btn-secondary:hover{ background:#ffffff !important; }
+.theme-print .ocr-eval-btn-primary{ background:#0f6cbd !important; border-color:#005a9e !important; color:#fff !important; }
+.theme-print .ocr-eval-btn-primary:hover{ background:#005a9e !important; }
+.theme-print .ocr-eval-controls select{ color:#1f1f1f !important; background:#ffffff !important; border-color:#e1e1e1 !important; }
+.theme-print .ocr-dropdown-item{ color:#1f1f1f !important; background:#ffffff !important; }
+.theme-print .ocr-eval-model-list{ scrollbar-color:#e1e1e1 #f0f0f0; scrollbar-width:thin; background:#ffffff !important; }
+.theme-print .ocr-eval-fontsize-btn{ color:#1f1f1f !important; background:#ffffff !important; border-color:#e1e1e1 !important; }
+.theme-print .ocr-eval-fontsize-btn:hover{ background:#ffffff !important; }
+.theme-print .ocr-eval-fontsize-label{ color:#767676 !important; }
+/* 铅印主题：Windows 系统软件风格——冷灰白、方正、简洁、克制蓝 */
+.theme-print .ocr-panel-content,
+.theme-print .ocr-left-pane,
+.theme-print .ocr-right-pane { background:#ffffff !important; }
+.theme-print .ocr-pane-header,
+.theme-print .ocr-toolbar-bottom,
+.theme-print .ocr-status-bar,
+.theme-print .ocr-editor-bottombar { background:#ffffff !important; border-color:#e1e1e1 !important; color:#323130 !important; box-shadow:none !important; }
+.theme-print .ocr-pane-title,
+.theme-print .ocr-dropdown-content,
+.theme-print .ocr-dropdown-item,
+.theme-print .ocr-split-button-main,
+.theme-print .ocr-btn-group-item,
+.theme-print .ocr-toolbar-bottom button:not(#ocrAiAssistantBtn),
+.theme-print #themeDropdown > div,
+.theme-print .ocr-eval-col-header,
+.theme-print .ocr-eval-summary th { font-family:"Segoe UI","Microsoft YaHei","PingFang SC",system-ui,sans-serif; letter-spacing:0; font-weight:400; }
+.theme-print button,
+.theme-print input,
+.theme-print select,
+.theme-print textarea,
+.theme-print .ocr-split-button,
+.theme-print .ocr-dropdown-content,
+.theme-print #dropZone { border-radius:2px !important; }
+.theme-print #ocrFullScreenBtn,
+.theme-print .ocr-tool-btn-primary,
+.theme-print .bg-indigo-600 { background:#0f6cbd !important; border-color:#0f6cbd !important; color:#ffffff !important; }
+.theme-print #ocrFullScreenBtn:hover,
+.theme-print .ocr-tool-btn-primary:hover,
+.theme-print .bg-indigo-600:hover { background:#005a9e !important; }
+.theme-print #ocrHeaderAvatar,
+.theme-print .rounded-full.bg-indigo-600 { background:#ffffff !important; color:#616161 !important; border-radius:2px !important; }
+.theme-print .chat-header.bg-indigo-600 { background:#ffffff !important; color:#1f1f1f !important; border-bottom:1px solid #e1e1e1 !important; }
+.theme-print #dropZone { border-color:#d1d1d1 !important; }
+.theme-print .ocr-text-editor { caret-color:#0f6cbd; }
+.theme-print #themeDropdown > div:hover,
+.theme-print .ocr-btn-group-item:hover,
+.theme-print .ocr-split-button:hover,
+.theme-print .ocr-toolbar-bottom button:not(#ocrAiAssistantBtn):hover { color:#0f6cbd !important; }
+
+
+
+/* ===== 补漏：Windows 简洁风格统一（关于/运行日志/AI助手） ===== */
+/* 关于窗口 - 标签页 */
+.theme-print #aboutModal .about-tab{ color:#616161 !important; }
+.theme-print #aboutModal .about-tab:hover{ color:#0f6cbd !important; background:#ffffff !important; }
+.theme-print #aboutModal .about-tab.active{ color:#0f6cbd !important; border-bottom-color:#0f6cbd !important; }
+.theme-print #aboutModal .about-brand-title{ color:#1f1f1f !important; }
+.theme-print #aboutModal .about-brand-subtitle,
+.theme-print #aboutModal .about-feedback-footnote,
+.theme-print #aboutModal .about-modal-footer{ color:#8a8a8a !important; }
+.theme-print #aboutModal .about-meta-label{ color:#323130 !important; }
+.theme-print #aboutModal .about-description,
+.theme-print #aboutModal .about-help-guide,
+.theme-print #aboutModal .about-help-guide h4{ color:#3b3a39 !important; }
+/* 关于窗口 - 意见反馈表单 */
+.theme-print #aboutModal .about-feedback-field{ color:#323130 !important; }
+.theme-print #aboutModal .about-feedback-field input,
+.theme-print #aboutModal .about-feedback-field select,
+.theme-print #aboutModal .about-feedback-field textarea,
+.theme-print #aboutModal .about-feedback-reply-input{ background:#ffffff !important; color:#1f1f1f !important; border-color:#e1e1e1 !important; border-radius:2px !important; }
+.theme-print #aboutModal .about-feedback-field input:focus,
+.theme-print #aboutModal .about-feedback-field select:focus,
+.theme-print #aboutModal .about-feedback-field textarea:focus,
+.theme-print #aboutModal .about-feedback-reply-input:focus{ border-color:#0f6cbd !important; box-shadow:0 0 0 2px rgba(15,108,189,.10) !important; }
+.theme-print #aboutModal .about-feedback-thread{ background:#ffffff !important; border-color:#e1e1e1 !important; border-radius:2px !important; }
+.theme-print #aboutModal .about-feedback-thread-head{ color:#323130 !important; }
+.theme-print #aboutModal .about-feedback-thread-state{ color:#8a8a8a !important; }
+.theme-print #aboutModal .desktop-feedback-record{ border-top-color:#ebebeb !important; }
+.theme-print #aboutModal .desktop-feedback-record-head{ color:#616161 !important; }
+.theme-print #aboutModal .desktop-feedback-record-head strong{ color:#0f6cbd !important; }
+.theme-print #aboutModal .desktop-feedback-record-content{ color:#323130 !important; }
+.theme-print #aboutModal .desktop-feedback-delete{ color:#b91c1c !important; }
+.theme-print #aboutModal .about-feedback-record{ background:#ffffff !important; border-color:#e1e1e1 !important; border-radius:2px !important; }
+.theme-print #aboutModal .about-feedback-reply{ background:#ffffff !important; border:1px solid #e1e1e1 !important; color:#3b3a39 !important; border-radius:2px !important; }
+.theme-print #aboutModal .about-action-btn{ background:#ffffff !important; color:#323130 !important; border-color:#e1e1e1 !important; border-radius:2px !important; }
+.theme-print #aboutModal .about-action-btn:hover{ color:#0f6cbd !important; border-color:#0f6cbd !important; background:#ffffff !important; }
+.theme-print #aboutModal .about-action-btn.about-action-primary{ background:#0f6cbd !important; color:#fff !important; border-color:#0f6cbd !important; }
+.theme-print #aboutModal .about-action-btn.about-action-primary:hover{ background:#005a9e !important; color:#fff !important; border-color:#005a9e !important; }
+
+/* AI 助手按钮：铅印主题白底蓝字，去掉绿色 */
+.theme-print #ocrAiAssistantBtn,
+html.mike-startup-theme-print #ocrAiAssistantBtn{ color:#0f6cbd !important; background:#ffffff !important; border-color:#e1e1e1 !important; box-shadow:none !important; }
+.theme-print #ocrAiAssistantBtn:hover,
+html.mike-startup-theme-print #ocrAiAssistantBtn:hover{ color:#ffffff !important; background:#0f6cbd !important; border-color:#0f6cbd !important; }
+.theme-print #ocrAiAssistantBtn i,
+html.mike-startup-theme-print #ocrAiAssistantBtn i{ color:#0f6cbd !important; }
+.theme-print #ocrAiAssistantBtn:hover i,
+html.mike-startup-theme-print #ocrAiAssistantBtn:hover i{ color:#ffffff !important; }
+
+/* 运行日志 - 顶部横条/状态/说明行（内联样式，用 !important 覆盖） */
+.theme-print #runtimeLogModal .runtime-log-card > div:nth-child(1){ border-bottom-color:#e1e1e1 !important; }
+.theme-print #runtimeLogStatus{ background:#ffffff !important; color:#616161 !important; border:1px solid #e1e1e1 !important; }
+.theme-print #runtimeLogSourceSummary{ color:#8a8a8a !important; }
+.theme-print #runtimeLogCopyFeedback{ color:#616161 !important; }
+.theme-print #runtimeLogModal .runtime-log-card > div:nth-child(2){ background:#ffffff !important; border-bottom-color:#e1e1e1 !important; color:#616161 !important; }
+.theme-print #runtimeLogModal button.bg-indigo-600{ background:#0f6cbd !important; }
+.theme-print #runtimeLogModal button.bg-indigo-600:hover{ background:#005a9e !important; }
+.theme-print #runtimeLogModal button:hover{ background:#ffffff !important; }
+.theme-print #runtimeLogModal button.bg-indigo-600:hover{ background:#005a9e !important; }
+.theme-print #runtimeLogModal .runtime-log-sidebar-title{ color:#8a8a8a !important; }
+.theme-print #runtimeLogModal .runtime-log-nav-count{ color:#8a8a8a !important; }
+.theme-print #runtimeLogModal .runtime-log-clear-history{ border-color:#e1e1e1 !important; color:#b91c1c !important; background:#ffffff !important; }
+.theme-print #runtimeLogModal .runtime-log-clear-history:hover{ background:#ffffff !important; }
+/* AI助手 - 导出TXT等彩色按钮统一为白底蓝字 */
+.theme-print .ai-btn-green,
+.theme-print .ai-btn-yellow,
+.theme-print .ai-btn-blue,
+.theme-print .ai-btn-blue-darktext{ background:#ffffff !important; color:#323130 !important; border-color:#e1e1e1 !important; }
+.theme-print .ai-btn-green:hover,
+.theme-print .ai-btn-yellow:hover,
+.theme-print .ai-btn-blue:hover,
+.theme-print .ai-btn-blue-darktext:hover{ background:#eaf3fb !important; color:#0f6cbd !important; border-color:#0f6cbd !important; }
+.theme-print #exportChatTxtBtn{ background:#ffffff !important; color:#323130 !important; border-color:#e1e1e1 !important; }
+
+</style>
+    </head>
+<body class="bg-slate-50">
+    <div id="mikeStartupOverlay" role="status" aria-live="polite" aria-label="正在打开软件，请稍后">
+        <div class="mike-startup-card">
+            <div class="mike-startup-mark" aria-hidden="true">米</div>
+            <h1 class="mike-startup-title">米壳OCR古籍智能整理系统</h1>
+            <p class="mike-startup-status">正在打开软件，请稍后<span class="mike-startup-status-dots" aria-hidden="true"><i></i><i></i><i></i></span></p>
+            <p class="mike-startup-hint">正在准备阅读环境与工具</p>
+        </div>
+    </div>
+    <!-- Header -->
+    <header class="bg-white shadow-sm border-b border-slate-200 z-[100] flex-none h-16" style="position: relative; top: -20px; margin-bottom: -20px;">
+        <div class="w-full h-full px-4 flex items-center">
+            
+            <!-- Left: Logo & User - 固定宽度不压缩 -->
+            <div class="flex items-center gap-4 flex-shrink-0">
+                <div id="logoContainer" class="w-10 h-10 rounded-lg overflow-hidden cursor-pointer" style="width:40px;height:40px;max-width:40px;max-height:40px;overflow:hidden;display:flex;align-items:center;justify-content:center;flex:0 0 40px;" title="点击更换头像" onclick="document.getElementById('avatarUpload').click()">
+<img src="../assets/咪薖logo.jpg" class="w-full h-full object-cover" alt="咪薖logo">
+                </div>
+                <input type="file" id="avatarUpload" class="hidden" accept="image/*" onchange="updateHeaderAvatar(this)">
+                
+                <div>
+                    <h1 class="text-lg font-bold text-slate-800 tracking-tight leading-none">米壳OCR古籍智能整理系统 <span class="text-indigo-600">V7.7</span></h1>
+                    <div class="flex items-center gap-2" style="margin-top: 7px;">
+                        <div id="userInfo" class="text-[11px] text-slate-500 inline-flex items-center gap-1 px-1 rounded" title="账号状态；登录与退出请在系统配置中操作">
+                            <span class="w-2 h-2 rounded-full bg-slate-300" id="userStatusDot"></span>
+                            <span id="usernameDisplay">未登录</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Middle: Spacer - 占据剩余空间 -->
+            <div class="flex-1"></div>
+
+            <!-- Right: Functions - 靠右对齐，整体右移15px -->
+            <div class="flex items-center gap-[10px] flex-shrink-0" style="position: relative; margin-right: -15px;">
+                <!-- AI Main Buttons - 字表维护图标 -->
+
+                <!-- Mode & Conversion Panel -->
+
+                <!-- Tool Shortcut Buttons (已移至独立子软件) -->
+            </div>
+
+            <!-- System Buttons - 宽度与右侧工具栏相同(w-24=96px)，固定宽度不压缩，图标右移30px -->
+            <div class="w-24 flex justify-center items-center flex-shrink-0 gap-2" style="padding-left: 30px;">
+                <button id="configBtn" class="p-1 text-slate-400 hover:text-indigo-600 transition-colors select-none cursor-pointer border-0 bg-transparent" title="系统配置" onclick="event.preventDefault();showConfigModal();if(typeof updateLoginState==='function')updateLoginState();">
+                    <i class="fas fa-cog text-base transform scale-110"></i>
+                </button>
+            </div>
+        </div>
+    </header>
+    <!-- Main Workspace -->
+    <main class="flex-grow flex overflow-hidden relative w-full">
+    </main>
+    <div id="runtimeLogModal" class="modal" style="display:none" onclick="if(event.target===this)closeRuntimeLogModal()">
+        <div class="runtime-log-card" onclick="event.stopPropagation()">
+            <div style="height:52px;padding:0 16px;display:flex;align-items:center;gap:10px;border-bottom:1px solid #e2e8f0;flex:none;">
+                <h2 style="font-size:16px;font-weight:700;margin:0;">运行日志</h2>
+                <span id="runtimeLogStatus" style="font-size:11px;padding:3px 8px;border-radius:999px;background:#f1f5f9;color:#64748b;">尚未读取</span>
+                <span id="runtimeLogSourceSummary" style="font-size:11px;color:#94a3b8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;"></span>
+                <button onclick="refreshRuntimeLogs()" class="px-3 py-1.5 text-xs border border-slate-300 rounded hover:bg-slate-50"><i class="fas fa-rotate-right mr-1"></i>刷新</button>
+                <button id="runtimeLogCopyButton" onclick="copyRuntimeLogs()" aria-label="一键复制运行日志" class="px-3 py-1.5 text-xs border border-slate-300 rounded hover:bg-slate-50"><i class="fas fa-copy mr-1"></i>一键复制</button>
+                <span id="runtimeLogCopyFeedback" role="status" aria-live="polite" style="font-size:11px;white-space:nowrap;color:#64748b;"></span>
+                <button id="copyRuntimeErrorsButton" onclick="copyRuntimeErrors()" class="px-3 py-1.5 text-xs border border-red-300 text-red-600 rounded hover:bg-red-50"><i class="fas fa-triangle-exclamation mr-1"></i>复制错误日志</button>
+                <button onclick="exportRuntimeLogs()" class="px-3 py-1.5 text-xs bg-indigo-600 text-white rounded hover:bg-indigo-700"><i class="fas fa-file-export mr-1"></i>导出TXT</button>
+                <button onclick="closeRuntimeLogModal()" class="text-slate-400 hover:text-red-500" title="关闭"><i class="fas fa-times"></i></button>
+            </div>
+            <div style="padding:7px 16px;font-size:11px;color:#64748b;background:#f8fafc;border-bottom:1px solid #e2e8f0;flex:none;">默认显示本次运行；旧会话按日期保存在本机，可从左侧查看或删除。日志不会自动上传，会隐藏 Token/API Key 并过滤普通本地文件处理清单。</div>
+            <div class="runtime-log-layout">
+                <aside class="runtime-log-sidebar">
+                    <div class="runtime-log-sidebar-title">运行记录</div>
+                    <div class="runtime-log-nav">
+                        <button id="runtimeLogCurrentNav" class="runtime-log-nav-item selected" onclick="selectRuntimeLog('current')"><i class="fas fa-circle-dot"></i><span class="runtime-log-nav-main">本次运行</span></button>
+                        <button id="runtimeLogPreviousNav" class="runtime-log-nav-item" onclick="selectRuntimeLog('previous')"><i class="fas fa-clock-rotate-left"></i><span class="runtime-log-nav-main">前一次运行</span></button>
+                    </div>
+                    <div class="runtime-log-sidebar-title">按日期</div>
+                    <div id="runtimeLogDateList" class="runtime-log-date-list"></div>
+                    <div class="runtime-log-history-footer"><button class="runtime-log-clear-history" onclick="deleteAllRuntimeLogHistory()"><i class="fas fa-trash-can mr-1"></i>删除全部运行日志</button></div>
+                </aside>
+                <section class="runtime-log-view">
+                    <div id="runtimeLogViewTitle" class="runtime-log-view-title">本次运行 · 实时日志</div>
+                    <pre id="runtimeLogContent">正在读取本次运行日志……</pre>
+                </section>
+            </div>
+        </div>
+    </div>
+    <!-- 云端账号登录由本机 Flask 网关承载；本地邮箱登录弹窗已停用。 -->
+
+    <div id="ocrCloseConfirmModal" class="modal" style="display:none;z-index:50000;" onclick="if(event.target===this)cancelOcrCloseConfirmation()">
+        <div class="modal-content" style="width:min(420px,90vw);max-width:420px;padding:20px;" role="alertdialog" aria-modal="true" aria-labelledby="ocrCloseConfirmTitle">
+            <h2 id="ocrCloseConfirmTitle" class="text-base font-bold text-slate-700 mb-4">当前存在识别结果，是否确认关闭？</h2>
+            <div class="flex justify-end gap-2">
+                <button type="button" onclick="cancelOcrCloseConfirmation()" class="px-4 py-2 rounded border border-slate-300 text-slate-700 hover:bg-slate-50">取消</button>
+                <button id="ocrCloseConfirmButton" type="button" onclick="confirmOcrClose()" class="px-4 py-2 rounded bg-indigo-600 text-white hover:bg-indigo-700">确认</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="ocrUniversalAiConfigModal" class="modal" style="display:none;z-index:45000;" onmousedown="this.dataset.backdropMouseDown=event.target===this?'1':'0'" onclick="if(event.target===this&&this.dataset.backdropMouseDown==='1')closeOcrUniversalAiConfig();this.dataset.backdropMouseDown='0'">
+        <div class="modal-content" style="width:min(620px,92vw);max-width:620px;padding:20px;" role="dialog" aria-modal="true" aria-labelledby="ocrUniversalAiConfigTitle" onclick="event.stopPropagation()">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px;">
+                <h2 id="ocrUniversalAiConfigTitle" style="margin:0;font-size:18px;font-weight:700;color:#3e2723;">万能AI自定义功能</h2>
+                <button type="button" onclick="closeOcrUniversalAiConfig()" aria-label="关闭" style="border:0;background:transparent;color:#8b6f61;font-size:20px;cursor:pointer;">×</button>
+            </div>
+            <label style="display:block;margin-bottom:12px;font-size:13px;font-weight:700;color:#5d4037;">
+                按钮名称
+                <input id="ocrUniversalAiNameInput" type="text" maxlength="12" value="万能AI" placeholder="例如：摘要" style="display:block;width:100%;box-sizing:border-box;margin-top:5px;padding:9px 10px;border:1px solid #d6c39c;border-radius:7px;background:#fffdf8;color:#3e2723;font-size:14px;font-weight:400;">
+            </label>
+            <label style="display:block;font-size:13px;font-weight:700;color:#5d4037;">
+                提示词
+                <textarea id="ocrUniversalAiPromptInput" rows="9" maxlength="20000" placeholder="可输入自定义AI指令，例如：&#10;标出本页内容中的专有名词。&#10;将本页文字改写为一首现代诗。&#10;检查本页文字中的病句。" style="display:block;width:100%;box-sizing:border-box;resize:vertical;min-height:150px;margin-top:5px;padding:10px;border:1px solid #d6c39c;border-radius:7px;background:#fffdf8;color:#3e2723;font-size:13px;line-height:1.6;font-weight:400;"></textarea>
+            </label>
+            <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;">
+                <button type="button" onclick="closeOcrUniversalAiConfig()" style="padding:8px 15px;border:1px solid #d6c39c;border-radius:7px;background:#fffdf8;color:#5d4037;cursor:pointer;">取消</button>
+                <button type="button" onclick="saveOcrUniversalAiConfig()" style="padding:8px 15px;border:1px solid #6d28d9;border-radius:7px;background:#6d28d9;color:#fff;font-weight:700;cursor:pointer;">保存</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Config Modal -->
+    <div id="configModal" class="modal">
+        <div class="modal-content" style="width:96vw;max-width:1200px;padding:16px;">
+            <div class="flex justify-between items-center mb-2">
+                <h2 class="text-lg font-bold">系统配置</h2>
+                <div class="flex items-center gap-2">
+                    <button onclick="document.getElementById('configModal').style.display='none'" class="text-slate-400 hover:text-slate-600"><i class="fas fa-times"></i></button>
+                </div>
+            </div>
+
+            <div class="space-y-3 p-1">
+                <div class="flex items-center justify-between gap-4 p-2 bg-slate-50 rounded">
+                    <div class="flex items-center gap-4 flex-1 min-w-0">
+                        <div id="configAvatarPreview" class="w-10 h-10 rounded-lg bg-indigo-100 overflow-hidden">
+<img src="../assets/咪薖logo.jpg" class="w-full h-full object-cover" alt="咪薖logo">
+                        </div>
+                        <label class="cursor-pointer bg-white border border-slate-300 px-3 py-1 rounded text-xs hover:bg-slate-50">
+                            更换头像 <input type="file" class="hidden" accept="image/*" onchange="updateConfigAvatar(this)">
+                        </label>
+                        <div class="flex items-center gap-2 min-w-0">
+                            <span class="text-xs text-slate-500">自定义前缀</span>
+                            <input type="text" id="softwareNameInput" value="米壳" maxlength="10" class="border border-slate-300 rounded text-xs text-center" style="min-width:40px;max-width:220px;padding:2px 6px;" oninput="updateSoftwareName(this.value);resizeSoftwareNameInput(this)">
+                        </div>
+                    </div>
+                    <div id="configLoginRevealTarget" class="flex items-center justify-end gap-2 flex-shrink-0">
+                        <span id="configCurrentUser" class="text-xs text-slate-500 max-w-[180px] truncate" style="display:none;"></span>
+                        <span class="inline-flex"><button id="configLogoutBtn" onclick="configLoginOrLogout()" class="cursor-pointer bg-white border border-indigo-300 px-2 py-1 rounded text-xs hover:bg-indigo-50 text-indigo-600">登录</button></span>
+                    </div>
+                </div>
+
+                <div class="config-service-columns">
+                    <section class="config-service-column">
+                        <h3 class="config-service-title">AI 模型配置</h3>
+                        <div class="config-service-fields">
+                            <div>
+                                <label class="block text-xs font-bold text-slate-700 mb-1">AI 服务商</label>
+                                <div class="flex gap-1 h-8">
+                                    <select id="aiProvider" class="flex-[3] p-1.5 border border-slate-300 rounded text-xs" onchange="updateModelOptions()">
+                                        <option value="deepseek">Deepseek</option><option value="qwen">Qwen</option><option value="zhipu">GLM</option><option value="kimchat">Kimchat</option><option value="hunyuan">Hunyuan</option><option value="longcat">Longcat</option><option value="volcengine">火山引擎</option><option value="siliconflow">硅基流动</option><option value="google">Gemini</option><option value="openai">OpenAI</option><option value="gemini">Gemini（中转）</option><option value="custom">自定义</option>
+                                    </select>
+                                    <select id="volcengineRegion" class="flex-[1] p-1 border border-slate-300 rounded text-xs hidden" onchange="updateVolcengineUrl()"><option value="beijing">北京</option><option value="shanghai" selected>上海</option><option value="guangzhou">广州</option></select>
+                                </div>
+                            </div>
+                            <div>
+                                <div class="flex items-center justify-between gap-2 mb-1 min-h-[20px]">
+                                    <label class="block text-xs font-bold text-slate-700">AI 模型</label>
+                                    <span class="config-ai-add-ocr"><button type="button" onclick="addCurrentAiModelToOcr()" class="whitespace-nowrap bg-blue-50 text-blue-600 border border-blue-200 rounded px-2 py-0.5 text-[10px] hover:bg-blue-100 active:scale-95 transition-all" aria-describedby="configAiAddOcrTooltip"><i class="fas fa-plus mr-1"></i>添加至OCR引擎</button><span id="configAiAddOcrTooltip" class="config-ai-add-ocr-tooltip" role="tooltip">仅支持多模态AI模型，不支持纯文本AI模型。</span></span>
+                                </div>
+                                <div class="relative h-8">
+                                    <input type="text" id="aiModel" class="w-full h-full p-1.5 border border-slate-300 rounded text-xs" placeholder="模型名 / 接入点ID" list="aiModelList" onmousedown="if(event.offsetX > this.offsetWidth - 30) { this.setAttribute('data-last-val', this.value); this.value=''; }" onblur="setTimeout(() => { if(this.value==='' && this.getAttribute('data-last-val')) { this.value=this.getAttribute('data-last-val'); this.removeAttribute('data-last-val'); } }, 150)">
+                                    <datalist id="aiModelList"></datalist>
+                                </div>
+                                <div id="aiModelHint" class="text-[10px] text-amber-600 min-w-0 hidden"></div>
+                            </div>
+                            <div>
+                                <label class="block text-xs font-bold text-slate-700 mb-1">Base URL</label>
+                                <div class="relative h-8"><input type="text" id="apiBaseUrl" class="w-full h-full p-1.5 border border-slate-300 rounded text-xs text-slate-500" placeholder="Base URL"></div>
+                            </div>
+                            <div>
+                                <div class="flex items-start justify-between gap-2 mb-1 min-w-0">
+                                    <label class="block flex-none text-xs font-bold text-slate-700">API Key</label>
+                                </div>
+                                <div class="relative h-8">
+                                    <input type="password" id="apiKey" class="w-full h-full p-1.5 border border-slate-300 rounded text-xs pr-8" placeholder="API Key">
+                                    <span onclick="toggleApiKeyVisibility('apiKey', 'eyeIcon')" class="absolute right-8 top-1/2 -translate-y-1/2 text-slate-400 cursor-pointer hover:text-indigo-600"><i class="fas fa-eye" id="eyeIcon"></i></span>
+                                    <span onclick="testAiApiConnection()" class="absolute right-2 top-1/2 -translate-y-1/2 text-indigo-600 cursor-pointer hover:text-indigo-800 text-sm" title="检测 API 连通性"><i class="fas fa-flask"></i></span>
+                                </div>
+                            </div>
+                        </div>
+                        <div id="aiApiApplyRow" class="config-apply-link-row hidden"><span id="aiApiApplyLabel">AI 服务商 API申请地址：</span><a id="aiApiKeyApplyLink" title="AI模型 API 申请地址" target="_blank" rel="noopener noreferrer"></a></div>
+                    </section>
+                    <div class="config-service-divider" aria-hidden="true"></div>
+                    <section class="config-service-column">
+                        <h3 class="config-service-title">OCR 模型配置</h3>
+                        <div class="config-service-fields">
+                            <div>
+                                <label class="block text-xs font-bold text-slate-700 mb-1">OCR 服务商</label>
+                                <select id="ocrProvider" class="w-full h-8 p-1.5 border border-slate-300 rounded text-xs" onchange="updateOcrModelOptions()"><option value="">请选择 OCR 服务商</option><option value="paddle">Paddle OCR</option><option value="kandian">看典 OCR</option><option value="baidu">百度OCR</option><option value="mineru">MinerU OCR</option></select>
+                            </div>
+                            <div>
+                                <label class="block text-xs font-bold text-slate-700 mb-1">OCR 模型版本</label>
+                                <select id="ocrVersion" class="w-full h-8 p-1.5 border border-slate-300 rounded text-xs" onchange="updateOcrModelOptions()"><option value="">请先选择服务商</option></select>
+                                <div id="ocrCustomModelGroup" style="display:none;"><input type="text" id="ocrCustomModel" class="w-full h-8 p-1.5 border border-indigo-400 rounded text-xs" placeholder="输入自定义模型名称" oninput="document.getElementById('ocrVersion').setAttribute('data-custom-model', this.value)"><span onclick="restoreOcrPresetVersions()" class="text-[10px] text-indigo-600 cursor-pointer hover:underline mt-0.5 inline-block">« 返回预设模型列表</span></div>
+                            </div>
+                            <div>
+                                <label id="ocrApiUrlLabel" class="block text-xs font-bold text-slate-700 mb-1">OCR API 地址</label>
+                                <div class="relative h-8"><input type="text" id="ocrApiUrl" class="w-full h-full p-1.5 border border-slate-300 rounded text-xs pr-8" placeholder="OCR API 地址"></div>
+                            </div>
+                            <div>
+                                <div class="flex items-start justify-between gap-2 mb-1 min-w-0"><label id="ocrApiKeyLabel" class="block flex-none text-xs font-bold text-slate-700">OCR API Key</label></div>
+                                <div class="relative h-8">
+                                    <input type="password" id="ocrApiKey" class="w-full h-full p-1.5 border border-slate-300 rounded text-xs pr-8" placeholder="OCR API Key">
+                                    <span onclick="toggleApiKeyVisibility('ocrApiKey', 'ocrEyeIcon')" class="absolute right-8 top-1/2 -translate-y-1/2 text-slate-400 cursor-pointer hover:text-indigo-600"><i class="fas fa-eye" id="ocrEyeIcon"></i></span>
+                                    <span onclick="testOcrApiConnection()" class="absolute right-2 top-1/2 -translate-y-1/2 text-indigo-600 cursor-pointer hover:text-indigo-800 text-sm" title="检测 OCR API 连通性"><i class="fas fa-flask"></i></span>
+                                </div>
+                            </div>
+                        </div>
+                        <div id="ocrApiApplyRow" class="config-apply-link-row hidden"><span id="ocrApiApplyLabel">OCR 服务商 API申请地址：</span><a id="ocrApiKeyApplyLink" title="OCR API 申请地址" target="_blank" rel="noopener noreferrer"></a></div>
+                    </section>
+                </div>
+
+                <div class="config-wide-section config-multimodal-section p-2 rounded border border-indigo-100 bg-indigo-50/40">
+                    <div class="flex items-center justify-between gap-2 mb-1"><label class="config-engine-title block text-xs font-bold text-slate-700">多模态AI-OCR引擎列表</label><span class="text-[10px] text-slate-500">管理已加入主页 OCR 列表的 AI 模型</span></div>
+                    <div id="multimodalOcrEngineManageList" class="flex flex-wrap gap-1.5 text-[10px]"></div>
+                </div>
+
+                <div class="config-wide-section p-2 rounded border border-indigo-100 bg-slate-50">
+                    <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
+                        <label class="flex items-center gap-1.5 text-xs font-bold text-slate-700 cursor-pointer"><input type="checkbox" id="ocrCompletionSoundEnabled" checked onchange="updateOcrCompletionSoundControls()">识别完成后播放提示音</label>
+                        <label class="flex items-center gap-1.5 text-xs text-slate-700">提示音<select id="ocrCompletionSoundTone" class="p-1 border border-slate-300 rounded text-xs"><option value="classic">经典双音</option><option value="chime">清脆铃声</option><option value="soft">柔和提示</option><option value="bright">明亮三音</option></select></label>
+                        <label class="flex items-center gap-1.5 text-xs text-slate-700">音量<input type="range" id="ocrCompletionSoundVolume" min="0" max="100" value="55" class="w-24 align-middle" oninput="updateOcrCompletionSoundVolumeLabel()"><span id="ocrCompletionSoundVolumeLabel" class="w-8 text-right">55%</span></label>
+                        <button type="button" onclick="previewOcrCompletionSound()" class="px-2 py-1 rounded border border-indigo-200 bg-white text-indigo-600 text-xs hover:bg-indigo-50">试听</button>
+                    </div>
+                </div>
+            </div>
+
+            <div class="mt-1 pt-1 border-t border-slate-100">
+                <div class="flex flex-wrap justify-between items-center gap-3">
+                    <div class="flex gap-2 items-center">
+                        <button onclick="exportConfig()" class="bg-blue-50 text-blue-600 px-3 py-1.5 rounded-lg font-bold border border-blue-200 hover:bg-blue-100 active:scale-95 transition-all text-xs flex items-center gap-1.5" title="导出AI/OCR配置、模型列表、AI助手、万能AI与软件设置等">
+                            <i class="fas fa-file-export"></i>导出配置
+                        </button>
+                        <button onclick="importConfig()" class="bg-blue-50 text-blue-600 px-3 py-1.5 rounded-lg font-bold border border-blue-200 hover:bg-blue-100 active:scale-95 transition-all text-xs flex items-center gap-1.5" title="导入AI/OCR配置、模型列表、AI助手、万能AI与软件设置等">
+                            <i class="fas fa-history"></i>导入配置
+                        </button>
+                    </div>
+                    <div class="flex-1 min-w-[280px] text-right text-red-600 font-bold text-xs sm:text-sm">注意：软件配置信息在本地缓存中，如需备份请手动导出并妥善保存。</div>
+                    <button onclick="saveConfig()" class="bg-indigo-600 text-white px-5 py-1.5 rounded-lg font-bold hover:bg-indigo-700 active:scale-95 transition-all text-xs">保存并生效</button>
+                </div>
+            </div>
+        </div>
+    </div>
+    <!-- Release metadata: update version and date together on every release. -->
+    <div id="aboutModal" class="modal" style="z-index:20000;display:none;" onclick="if(event.target===this)closeAboutModal()">
+        <div class="modal-content about-modal-card" role="dialog" aria-modal="true" aria-labelledby="aboutModalTitle" onclick="event.stopPropagation()">
+            <div class="about-modal-header">
+                <h2 id="aboutModalTitle" class="text-lg font-bold text-slate-800">关于</h2>
+                <button onclick="closeAboutModal()" class="text-slate-400 hover:text-slate-600" title="关闭" aria-label="关闭关于面板"><i class="fas fa-times"></i></button>
+            </div>
+            <div class="about-tabs" role="tablist" aria-label="关于面板页面">
+                <button id="aboutTabInfo" class="about-tab active" type="button" role="tab" aria-selected="true" aria-controls="aboutPanelInfo" onclick="setAboutTab('info')"><i class="fas fa-circle-info"></i>软件信息</button>
+                <button id="aboutTabHelp" class="about-tab" type="button" role="tab" aria-selected="false" aria-controls="aboutPanelHelp" onclick="setAboutTab('help')"><i class="fas fa-book-open"></i>使用帮助</button>
+                <button id="aboutTabFeedback" class="about-tab" type="button" role="tab" aria-selected="false" aria-controls="aboutPanelFeedback" onclick="setAboutTab('feedback')"><i class="fas fa-comment-dots"></i>意见反馈</button>
+            </div>
+            <div class="about-tab-content">
+                <section id="aboutPanelInfo" class="about-panel" role="tabpanel" aria-labelledby="aboutTabInfo">
+                    <div class="about-brand">
+                        <div class="about-brand-mark" id="aboutBrandMark"><img src="../assets/咪薖logo.jpg" alt="咪薖logo"></div>
+                        <div class="about-brand-title">米壳OCR古籍智能整理系统</div>
+                        <div class="about-brand-subtitle">MiKe OCR Ancient Text Processing System</div>
+                    </div>
+                    <div class="about-meta-grid">
+                        <div class="about-meta-label">版本号</div><div id="aboutVersion">V7.7</div>
+                        <div class="about-meta-label">更新日期</div><div id="aboutReleaseDate">2026.12.3</div>
+                        <div class="about-meta-label">出品</div><div>柘人</div>
+                        <div class="about-meta-label">联系方式</div><div>请通过 GitHub Issues 反馈</div>
+                        <div class="about-meta-label">Web版地址</div><div><a href="https://ocr.gujimi.cn/" target="_blank" rel="noopener noreferrer" style="color:#4f46e5;text-decoration:underline;text-underline-offset:2px;">ocr.gujimi.cn</a></div>
+                        <div class="about-meta-label">最新版本</div><div><a href="https://gujimi.cn/" target="_blank" rel="noopener noreferrer" title="米壳工坊" style="color:#4f46e5;text-decoration:underline;text-underline-offset:2px;">米壳工坊</a></div>
+                    </div>
+                    <p class="about-description">面向中国古典文献的文字识别、古籍整理、文献研读、文档处理工具</p>
+                </section>
+                <section id="aboutPanelHelp" class="about-panel" role="tabpanel" aria-labelledby="aboutTabHelp" hidden>
+                    <article class="about-help-guide">
+                        <h3>一、打开文件与认识主界面</h3>
+                        <p>点击左侧“打开”选择图片或 PDF，也可把文件拖入图像预览区，或在软件中按 Ctrl+V 粘贴图像。左侧是原始图像预览，右侧是可编辑的 OCR 识别结果。PDF 可用页码框跳页，也可用左右翻页按钮；“LAST”用于重新打开上次处理的文件，并恢复 PDF 上次停留的页码。页面底部状态栏显示当前引擎、预计耗时、已用时间、进度和任务状态。</p>
+                        <p>图像预览下方的缩放按钮用于缩小、放大及查看比例，旁边的页码控件用于跳页；页面适配后仍可继续缩放。顶部的视图切换按钮在左右视图与上下视图之间切换图像区和识别区的位置。这个按钮改变的是两个工作区的布局；识别结果工具栏里的“横竖”只改变文字排版方向，二者用途不同。上下视图时，左右侧栏会分别容纳转换/查询入口、OCR 服务入口和 AI 操作按钮。</p>
+
+                        <h3>二、软件配置与 API 申请</h3>
+                        <h4>AI 模型配置</h4>
+                        <p>点击右上角齿轮打开“系统配置”。在“AI 模型配置”中选择 AI 服务商，填写模型名称或服务商提供的接入点 ID、Base URL 和 API Key；部分服务商还要求选择地域或填写 Endpoint ID。服务商切换时，模型、地址及下方的“API申请地址”会相应更新。点击密钥旁的测试按钮检查接口连通性，确认无误后点击“保存并生效”。不同服务商的接口格式、额度和计费方式以其官方控制台说明为准，不要把 API Key 发给他人。
+                        </p>
+                        <h4>OCR 模型配置</h4>
+                        <p>在“OCR 模型配置”中选择 Paddle OCR、百度 OCR、看典 OCR 或 MinerU OCR 等服务商，再选择对应版本，填写 OCR API 地址及 Access Token、API Key 等凭据。字段名称因服务商而异；配置栏下方会显示该服务商的 API 申请地址。保存前可用密钥旁的测试按钮检查配置。PP-OCRv6 本地版由本机 OCR 组件和模型文件提供服务，不使用云端 API Key；按软件提供的本地 OCR 安装说明安装组件及模型后即可选择。</p>
+                        <p>配置保存在本机浏览器缓存中，不等同于云端同步。需要迁移或备份时，在设置底部使用“导出配置”保存文件，在另一台设备或清理缓存后用“导入配置”恢复，再检查 API 密钥是否可用。配置文件可包含服务凭据，请妥善保管。软件配置信息在本地缓存中，如需备份请手动导出并妥善保存。</p>
+
+                        <h3>三、选择 OCR 引擎与模型</h3>
+                        <p>顶部“OCR引擎”下拉框按在线 OCR、本地 OCR、多模态 AI-OCR 等类别展示可用引擎。选择前可查看模型名称旁的用途和预计时间提示。古籍版本、纸张状况、字迹清晰度、版式和网络速度都会影响识别质量与耗时；预计时间是参考范围，不是服务承诺。重要材料应抽取多页试识，检查漏字、异体字、夹注和版面顺序后再批量处理。</p>
+                        <ul>
+                            <li><strong>百度 OCR 标准版：</strong>适合较清晰的现代印刷文字。标准含位置版会返回文字坐标，可用于原图对应高亮及支持坐标的 PDF·S 导出。</li>
+                            <li><strong>百度 OCR 高精度版：</strong>可优先用于较复杂的印刷页面、古籍刻本或字迹较淡页面；高精度含位置版额外返回坐标。对极少见异体字仍需人工复核。</li>
+                            <li><strong>PP-OCRv6 在线版：</strong>使用配置好的 Paddle OCR 服务。适合印刷古籍及需要坐标的页面；效果受服务端模型版本和图像质量影响。</li>
+                            <li><strong>PP-OCRv6 本地精确版：</strong>Medium 模型，适合优先追求识别完整度的刻本、较复杂页面；预计约 25～60 秒。</li>
+                            <li><strong>PP-OCRv6 本地均衡版：</strong>Medium 模型按较小图像处理，兼顾速度和质量；适合一般刻本批量识别，预计约 15～30 秒。</li>
+                            <li><strong>PP-OCRv6 本地极速版：</strong>Small 模型并缩小图像，适合字迹清楚、追求速度的现代书页；预计约 2～10 秒，细字或淡字可能更易漏识。</li>
+                            <li><strong>PaddleOCR-VL-1.8：</strong>多模态视觉语言模型，可理解图像版面并输出文字；适合刻本、手稿等复杂版式，预计约 2～15 秒，具体表现取决于接口和模型负载。</li>
+                            <li><strong>PaddleOCR-VL-1.6：</strong>多模态视觉语言模型，可理解图像版面并输出文字；适合刻本、手稿等复杂版式，预计约 2～30 秒，具体表现取决于接口和模型负载。</li>
+                            <li><strong>HY4 / HY4 flash：</strong>多模态模型，可用于刻本、稿本等页面；HY4 预计约 8～15 秒，HY4 flash 约 5～10 秒。遇到列序或短栏错误时要逐页对照原图。</li>
+                            <li><strong>近似坐标与双层 PDF：</strong>所有 OCR 模型均可导出 PDF·S。模型未返回精确坐标时，软件会依据图像版面生成估算位置并在导出前提示；此时文字层与图像的对应不够精准，搜索、复制和定位可能偏移，请抽查。模型返回可靠坐标时则使用原坐标。</li>
+                            <li><strong>看典 OCR v2：</strong>可用于刻本、手稿等古籍页面，预计约 3～30 秒；按实际识别效果抽样复核。</li>
+                            <li><strong>MinerU VLM / MinerU pipeline：</strong>分别面向视觉语言识别和文档解析流程，可按现代印刷材料、版面结构和输出需求试用比较。</li>
+                        </ul>
+                        <p>一般可先用清晰的百度标准版、在线 PP-OCRv6 或本地极速版处理现代印刷页；古籍刻本可比较百度高精度版、PP-OCRv6 精确/均衡版、看典 OCR；复杂版式或手稿可试 PaddleOCR-VL、HY4、DeepSeek Flash 等多模态模型。所有 OCR 模型都能导出双层 PDF；没有精确坐标时会使用估算坐标，并提示文字层对应可能不准。最终选型应以同一代表页的漏字率、列序、坐标和耗时对照为准。</p>
+
+                        <h3>四、添加、删除和使用多模态 AI-OCR 引擎</h3>
+                        <ol>
+                            <li><strong>先配置 AI 模型：</strong>打开齿轮设置，在“AI 模型配置”选择服务商并填写模型名称、Base URL 和 API Key；按该模型服务商的说明确认它确实支持图像/视觉输入。纯文本模型不能作为多模态 OCR 使用。点击测试并保存。</li>
+                            <li><strong>添加到 OCR 引擎列表：</strong>在 AI 模型栏的“AI 模型”旁点击“添加至OCR引擎”。该操作把当前配置的多模态模型加入设置面板下方“多模态AI-OCR引擎列表”。列表显示模型和服务商；已在列表中的模型不会因重复点击而增加副本。</li>
+                            <li><strong>删除列表项目：</strong>在“多模态AI-OCR引擎列表”中找到对应模型，点击该项目右侧的红色 ×，再保存设置。删除列表项只会移除它作为 OCR 引擎的快捷入口，不会替你删除服务商账户或撤销 API Key；如需更换接口配置，回到上方 AI 模型配置修改。</li>
+                            <li><strong>开始识别：</strong>保存设置后关闭面板，在顶部 OCR 引擎下拉框的“多模态 AI-OCR”分组中选择刚添加的模型。打开图像或 PDF，选择“识别本页”或“识别文档”。多模态模型会把当前页面图像连同识别请求发送给所配置的服务商，费用、数据处理和速率限制遵循服务商条款。</li>
+                            <li><strong>核对结果：</strong>在识别结果中检查文字、段落、列序和夹注，再与左侧原图逐项对照。所有模型都可导出 PDF·S；没有精确坐标的页面会用估算位置，导出前提示风险，导出后也会提示抽查图文位置。</li>
+                        </ol>
+                        <p class="help-note">“添加至OCR引擎”仅适用于多模态 AI 模型。服务商或模型版本若不支持视觉输入，添加后可能无法识别图像，需改用支持图像的模型或 OCR 服务。</p>
+
+                        <h3>五、执行识别与图文校订</h3>
+                        <p>选好 OCR 引擎后，在图像工具栏点击“识别本页”；下拉菜单还可选择识别整份文档。识别期间状态栏显示进度、用时和当前模型；可按软件提供的取消入口停止尚未完成的任务。完成后，右侧编辑区中的文字可直接修改。选中文字时，如果该页存在有效坐标，左侧图像会同步定位或高亮对应字框；坐标不完整或模型不返回位置时，图文联动会受到限制。</p>
+                        <p><strong>结果标注框开关：</strong>在图像预览工具栏点击“书签”右侧的下拉箭头，选择“标注：开”显示 OCR 结果框和文字标注；再次打开同一菜单并选择“标注：关”即可隐藏。开关只控制图像上的标注覆盖层，不会删除识别文字或 OCR 坐标。若画面缩放、旋转或平移后标注位置变化，可关闭再开启刷新显示；遇到模型未返回真实坐标的页面，标注位置属于估算结果，应以原图校对。</p>
+
+                        <h3>六、图像预览区右键菜单</h3>
+                        <p>在左侧图像上右键可打开预览和区域识别菜单。菜单按操作类别排列；不同识别模式会显示对应的结束、识别或清除命令。以下操作只作用于当前页，除非界面明确提供“应用到全文档”或页面范围选项。</p>
+                        <ol>
+                            <li><strong>开始识别：</strong>“OCR识别”按当前工具栏选中的引擎识别本页；“矩形选区OCR”拖出矩形后只识别框内；“异形选区OCR”逐点勾画多边形并闭合后识别；“多选区OCR”可画多个独立区域，再选“识别选区”。错画时使用“取消异形选区”或“清除所有选区”。</li>
+                            <li><strong>辅助框选：</strong>“单字框”用于给难字或单字识别指定小框；完成后再次识别，使用“清除单字框”移除辅助框。“排除OCR区域”框出不应识别的印章、版心或污迹区域；“清除排除区域”取消所有排除标记。</li>
+                            <li><strong>页面与视图：</strong>可从菜单顺时针/逆时针旋转，或打开任意角度旋转设置。“放大显示”打开单独的大图查看窗；页面翻页和主预览缩放请使用图像预览区下方的翻页、缩放控件。旋转或缩放只改变查看方式，不等同于重新识别。</li>
+                            <li><strong>选择复制模式：</strong>点击后把图像上的可选择文字层变成文本选择区。将鼠标移到文字上，按住左键拖动选择；选中文字会在图版上着色，并同步高亮右侧识别结果。可按 Ctrl+C 复制，按 Esc 或再次右键选择“退出选择复制模式”结束。PDF 有原生文字层时优先使用该层；普通图像需先完成带有效坐标的 OCR。没有文字层或坐标时，菜单会提示无法启用。</li>
+                            <li><strong>复制与保存：</strong>“复制OCR文字”复制当前页识别文本；“保存为图片”导出当前图像页，PDF 会按页保存。保存位置由系统下载处理决定，可在下载中心查看本软件登记的导出记录。</li>
+                        </ol>
+
+                        <h3>七、右键 OCR</h3>
+                        <p>状态栏右侧的“右键OCR”用于把常用识别引擎加入 Windows 文件右键菜单。设置面板最多支持 3 个菜单，首次只显示菜单 1；点击“添加更多右键OCR引擎”后才显示后续菜单。每个菜单可单独选择 OCR 引擎、MD/TXT/DOCX/PDF·S 导出格式，以及“在原文件目录中新建‘原文件名_OCR’文件夹”或直接保存到原目录。</p>
+                        <ul>
+                            <li><strong>菜单名称：</strong>前缀“米壳OCR”固定，只能编辑后缀；新建菜单会按所选引擎自动填入后缀，例如“米壳OCR百度OCR（高精度版）”。</li>
+                            <li><strong>添加与卸载：</strong>点击“添加至右键菜单”后，名称、引擎、格式和保存位置会锁定，必须先点“卸载该右键菜单”才能修改。也可点“卸载全部右键OCR菜单”，它会按本软件登记的所有权标记清理菜单，即使用户后来改过菜单名称也能处理。</li>
+                            <li><strong>使用范围：</strong>右键菜单添加到当前 Windows 用户；选中支持的 PDF 或图片文件后选择对应菜单即可提交任务。结果文件统一使用“_OCR”后缀，同名文件自动编号。Windows 11 可能需要在“显示更多选项”中查找。</li>
+                        </ul>
+
+                        <h3>八、截图 OCR</h3>
+                        <p>状态栏右侧的“截图OCR”用于框选屏幕任意区域识别。截图设置中必须先勾选“启用全局截图”，再选择 OCR 引擎和快捷键；关闭主窗口后软件会缩到托盘，彻底退出请使用托盘菜单。默认快捷键为 <strong>ALT+Z</strong>，快捷键必须包含 Alt、Shift 或 Ctrl 中至少一个修饰键，并搭配字母、数字或 F1～F12；注册冲突时会提示更换。鼠标停留在快捷键输入框可查看推荐组合：ALT+Z、ALT+A、ALT+Q、ALT+X、Shift+Z。</p>
+                        <p>建议选择百度 OCR（高精度）或 Deepseek，通常速度较快。按快捷键后拖动鼠标框选，按 Esc 取消；截图后会先打开结果窗口并显示“正在OCR中…”，识别完成后文字会自动复制到剪贴板。结果窗口为单实例，后续结果会自动复用；未关闭的结果仍可在“历史记录”中按日期筛选、搜索并逐条或整体导出。设置面板还可打开完成提示音、选择音效并调整音量；点击“保存设置”后设置会保存并关闭窗口。</p>
+                        <ul>
+                            <li><strong>结果窗口：</strong>顶部提供 AI标点、合行/复原、竖排/横排、繁/简、撤销、复制全部、A-、A+、导出和“窗口置顶/取消置顶”。其中合行、竖排和繁简按钮会在点击后切换为对应的复原、横排和简体状态；底部状态栏显示当前 OCR 引擎、耗时、字数及复制提示。</li>
+                            <li><strong>截图与导出：</strong>点击“查看截图”可显示原截图，鼠标滚轮可缩放；导出支持 TXT、MD、DOCX，文件名会取识别内容前五个字并加“_OCR”，例如“截图-山中何日之_OCR.md”。</li>
+                            <li><strong>右键操作：</strong>选中文字后可朗读、百度搜索、AI解释、AI标点、AI笺注、AI理校、发至AI助手、百度词典、汉典、国学大师，以及剪切、复制、粘贴。点击窗口外会自动最小化；“发至AI助手”会打开米壳 AI 助手，并将所选文字放入输入框，前留空行并加引号，等待输入命令。</li>
+                        </ul>
+
+                        <h3>九、PDF 页面编辑</h3>
+                        <p>打开 PDF 后，在图像预览区右键，将鼠标移到一级菜单“PDF页面编辑”即可展开聚合子菜单：旋转页面、插入页面、删除页面、统一PDF尺寸、PDF边缘裁剪、拆分PDF对开页、导出PDF片段、调整PDF次序。编辑器右侧提供只读页面预览，所有操作先在编辑副本中进行，原 PDF 不会被覆盖。</p>
+                        <p>旋转页面、插入页面、统一 PDF 尺寸、PDF 边缘裁剪和拆分 PDF 对开页均可选择目标页码：全部页码、奇数页、偶数页或自定义页码。自定义支持混合格式，例如 <code>1+3+6-7</code> 表示第 1、3、6～7 页，也支持英文逗号、中文逗号、顿号、分号及“至”等分隔符。插入页面可选择来源文件、当前打开的 PDF 或空白页，分别设置来源页码、插入前/后、空白页尺寸与数量；调整 PDF 次序时按页码填写顺序或拖动页码；导出 PDF 片段可按当前范围另存。</p>
+                        <p>PDF 发生修改后，一级菜单中的“导出修改后的PDF”才会启用；点击后默认在原文件名后添加 <code>_new</code>，另存为新 PDF，原文件保持不变。若未产生修改，该菜单为灰色。涉及加密、签名或权限限制的 PDF，软件会按提示要求密码或拒绝编辑以保护原文。</p>
+
+                        <h3>十、版心、夹注与分栏</h3>
+                        <h4>夹注处理</h4>
+                        <p><strong>夹注处理是本软件的重点能力。</strong>OCR模型返回的夹注顺序多有错乱，容易把双行小字、正文和旁注交叉排列。本软件通过自研的版面几何与阅读顺序算法，识别夹注列、纵向区段及正文关系，有效纠正夹注显示顺序；还可合并列内文字、添加〔〕标记或把夹注标为褐色，便于和正文区分。不同页面的夹注排法不一，自动纠序后仍建议对照原图复核正文与夹注的先后关系及括注边界。</p>
+                        <h4>标记版心</h4>
+                        <p>点击“标记版心”后在图像上框出古籍版心范围，可按界面选择将标记用于当前页、全书、奇数页或偶数页，并设置版心文字的处理方式，例如保留、排除或移至正文末尾、增加括号或以颜色区分。该工具也可标记眉批、书耳等区域。标记可调整或取消；先试一页确认文字处理方式，再决定是否应用到更多页面。</p>
+                        <h4>分栏</h4>
+                        <p>点击“分栏”添加分栏线，下拉菜单可选择横向或纵向分栏、指定阅读顺序、清除分栏，或应用到全文档。可标记多条分栏线，适用于拼版影印页面、含眉批页面和两截版。按页面实际阅读方向设置顺序；分栏线应尽量落在正文栏、眉批或版面区域的分界处，识别后检查是否发生漏栏、串栏。</p>
+
+                        <h3>十一、识别结果工具栏与右键菜单</h3>
+                        <p>识别结果上方工具栏提供查找、保存、撤销/重做、朗读、横竖排、逆列、合行、AI标点、AI理校、导入和导出等操作。查找用于定位文字；保存或导出前建议先校对并保存重要修改。撤销/重做可回退或恢复编辑历史支持的操作。点击文字区空白处再右键，可打开识别结果菜单；先选中一段文字再右键，朗读、AI解释和查询会优先针对选区。</p>
+                        <ul>
+                            <li><strong>横竖：</strong>切换当前识别结果的横排/竖排显示方向，适配古籍版式；它不改变图像预览与识别结果两个工作区的位置。</li>
+                            <li><strong>逆列：</strong>反转当前文本的行/列顺序。识别阅读顺序相反时可尝试，执行后要检查段落和夹注次序。</li>
+                            <li><strong>合行：</strong>合并不必要的换行，适合将一栏内被拆开的句子接续起来；可对选区或当前结果操作，按钮状态允许时可复原。</li>
+                            <li><strong>AI标点：</strong>根据当前选中文字（无选择时按当前结果执行）补充标点和段落。处理古文时需核对断句，尤其是人名、地名、引文和句读有多种可能的地方。</li>
+                            <li><strong>AI理校：</strong>对选中文字或当前结果进行文本校理并标出建议，可采纳校记或去除标记。多模态对校可结合当前页图像和 OCR 文本检查识别差异；需在 AI 引擎中选择支持图像的模型。AI 建议用于辅助，原图证据优先，重要异文请人工判断。</li>
+                        </ul>
+                        <p>右键菜单含朗读、AI解释、百度搜索、百度词典、汉典、国学大师，以及剪切、复制、粘贴。需要查词或解释时先选中目标字词；没有选中文字时，国学大师、搜韵网、识典古籍和典津古籍等入口会直接打开网站主页，不会把空选区送去搜索。剪切/复制/粘贴遵循编辑器选区与系统剪贴板规则；只想复制图版中文字时，应在图像预览右键启用“选择复制模式”。</p>
+
+                        <h3>十二、AI 操作与万能AI</h3>
+                        <p>识别结果下方的一组 AI 按钮包括 AI笺注、AI简释、AI详解、AI今译、AI古译、AI英译、AI吟诗和 AI作赋。通常先选中要处理的句段；未选择时按按钮的当前页面/全文语境处理。结果以 AI 答案块追加在 OCR 原文之后，不会直接代替原始识别文本。请检查专名、典故、版本差异和翻译取舍。</p>
+                        <p>“万能AI”可执行自定义指令。右键该按钮打开设置，填写按钮名称与提示词后保存；提示词支持用 <code>{{OCR结果}}</code> 指定插入识别文本的位置，未写占位符时软件会自动附加当前页 OCR 结果。左键执行已保存的提示词；提示词为空时左键不操作。未配置时需先右键设置。运行结果追加在识别结果下方。</p>
+                        <h3>十三、AI助手</h3>
+                        <p>点击“AI助手”打开独立对话面板，可围绕当前识别内容提问；先选中文字可把问题范围收窄。点击面板标题中的昵称可修改显示名称。需要 AI 查看图像本身时，应使用支持多模态输入的 AI 模型；仅文字对话模型不能直接判断原图字形。对话回答是辅助说明，不会自动替代 OCR 原文。</p>
+                        <ul>
+                            <li><strong>从识别结果发送：</strong>在截图OCR结果或识别结果中选中文字，右键选择“发至AI助手”，软件会自动打开AI助手，将选中文字加引号放入输入框，并在前面保留空行，等待你补充指令。</li>
+                            <li><strong>研读方式：</strong>可让AI助手进行释读、版本比较、疑难字分析、段落整理或提出校勘线索；涉及原文判断时，应同时回看图版和OCR结果，不把AI回答直接当作定本。</li>
+                            <li><strong>模型要求：</strong>文字问答使用文本模型即可；要求AI理解当前图像时，需切换到支持视觉输入的多模态模型。</li>
+                        </ul>
+
+                        <h3>十四、朗读辅助校勘</h3>
+                        <p><strong>朗读过程中，图版上的文字会同步高亮显示。</strong>点击“朗读”可朗读选中的文字；没有选区时朗读当前识别内容。朗读菜单可选择可用语音和语速，提供停止朗读控制；语音清单取决于操作系统和运行环境。右键编辑区也可朗读选中文字。听读时对照左侧原图，文字会随朗读进度同步定位、高亮，形成“<strong>一人持本，一人读书</strong>”“<strong>耳目并用</strong>”的校勘方式，便于发现漏字、误字、串行或断句问题；发现问题时可暂停朗读并直接修改。朗读能辅助发现语句不顺和漏读，但不能代替字形核验；罕见字、异体字和多音字的发音可能不准确。</p>
+
+                        <h3>十五、古文研读模式</h3>
+                        <p>古文研读是工作模式，不是图像区与结果区的布局切换。点击窗口右下方模式栏中的“AI古文研读”进入；点击同一模式栏的“OCR”返回普通识别模式。进入研读模式后，AI 标注、笺注、简释、详解、今译、古译、英译、吟诗、作赋及万能 AI 等常用操作会移到识别区标题栏附近，其他转换、查询与 OCR 服务入口重新排成紧凑工具行；识别文本区仍可编辑，AI 输出仍追加到识别结果下方。</p>
+                        <ol>
+                            <li>先加载文件并完成 OCR，或导入已有结果；也可直接在编辑区输入/粘贴古文。</li>
+                            <li>可先选中需要研读的字词、句子或段落，再点 AI 功能按钮；没有选区时，功能会按其当前页面/全文处理规则使用识别内容。</li>
+                            <li>查看答案时对照原文与图版，必要时撤销、修改原文或重新选择范围。研读模式不会自动把 AI 答案替换进 OCR 正文。</li>
+                            <li>需要恢复普通按钮区时，点右下模式栏的“OCR”。已加载文件、页码和识别结果不会因切换模式而清空。</li>
+                        </ol>
+
+                        <h3>十六、左右视图与上下视图</h3>
+                        <p>视图切换是工作区布局功能，与“AI古文研读”模式、识别文字的“横竖”排版按钮各自独立。点击图像预览工具栏中书签附近的双栏/上下布局图标，在左右视图与上下视图间切换；再次点击即可切回。它只调整图像预览区和 OCR 结果区的相对位置，不会改变文本内容、识别方向或当前 PDF 页码。</p>
+                        <ul>
+                            <li><strong>左右视图：</strong>左侧显示图像，右侧显示识别结果，适合宽屏逐栏看图校字。可拖动两区之间的分隔线调整空间。</li>
+                            <li><strong>上下视图：</strong>图像区在上、识别区在下，适合窄屏或需要更宽文字编辑区的场景；各侧的工具栏/服务入口会移到对应边栏，可在边栏内滚动查找。</li>
+                            <li><strong>布局建议：</strong>校勘时可将图像和结果都缩放到可读比例；先选“横竖”决定文本排版，再选左右/上下决定工作区位置。窗口较窄时，顶部按钮可能压缩或工具区出现滚动，应使用工具栏与边栏的滚动条。</li>
+                        </ul>
+
+                        <h3>十七、导入、导出与双层 PDF</h3>
+                        <p>识别结果工具栏的“导入”用于载入 OCR 结果文件；支持格式以文件选择器和导入提示为准。导入会改变当前编辑区或页面数据，重要结果请先导出备份。结果“导出”菜单可保存 TXT、Markdown、HTML、JSON、DOCX、普通 PDF 或 PDF·S 双层 PDF 等格式；多页结果按页面数据导出。JSON 可保留页面文字、排版方向和相关 OCR 坐标，便于之后继续整理；普通文本格式主要保存文字内容。</p>
+                        <p>双层 PDF 在原始扫描页图像上叠加可检索文字层，阅读时仍看原图，也可复制或搜索文字。所有 OCR 模型均可导出；若没有精确坐标，软件会使用图像版面估算位置生成文字层，并在导出前提示对应关系不够精准，导出完成后也会提示实际含文字层的页数。请抽查图文对应、复制效果和关键字定位。工具栏“导入配置/导出配置”是软件设置备份，与 OCR 结果的导入导出不是同一项功能。</p>
+
+                        <h3>十八、常见问题与处理建议</h3>
+                        <ul>
+                            <li><strong>测试连接或识别失败：</strong>检查服务商、模型名/接入点、Base URL、API Key、额度和网络连接；查看配置面板显示的申请地址和状态栏错误信息。运行日志可帮助定位本地组件或接口故障。</li>
+                            <li><strong>文字识别不全：</strong>检查原图分辨率、清晰度、裁切、旋转和版式；更换高精度或视觉模型，对复杂页使用局部 OCR/分栏，并逐栏复核。</li>
+                            <li><strong>列序、夹注或版心混乱：</strong>检查阅读方向，使用逆列、夹注处理、版心标记或分栏后重新识别；避免同时保留冲突的旧标记。</li>
+                            <li><strong>文字高亮位置不准：</strong>确认所选引擎提供真实坐标，原图没有在识别后被旋转或裁切；多模态模型估算坐标需要人工核验。</li>
+                            <li><strong>导出文件没出现在列表：</strong>下载中心仅显示软件明确登记且仍位于所示下载文件夹中的文件；浏览器或其他软件下载不会列入。检查保存位置，并点击刷新。</li>
+                        </ul>
+                        <p>处理重要古籍材料时，建议保留原始图像、定期导出 OCR 结果与软件配置，并在批量处理前抽样核验不同版式页面。模型输出、AI 理校和自动标点都应结合原图与版本依据作最终判断。</p>
+                    </article>
+                </section>
+                <section id="aboutPanelFeedback" class="about-panel" role="tabpanel" aria-labelledby="aboutTabFeedback" hidden>
+                    <label class="about-feedback-field about-feedback-detail">问题或建议
+                        <textarea id="aboutFeedbackMessage" maxlength="2000" placeholder="请描述遇到的情况、预期结果和复现步骤"></textarea>
+                    </label>
+                    <div class="about-feedback-actions" style="margin-top:6px;">
+                        <label class="about-feedback-field" style="flex:1;min-width:220px;">联系方式（选填）
+                            <input id="aboutFeedbackEmail" type="text" maxlength="120" placeholder="邮箱或其他便于联系的方式">
+                        </label>
+                        <span id="aboutFeedbackCount" class="about-feedback-footnote" aria-live="polite">0 / 2000</span>
+                    </div>
+                    <div id="aboutFeedbackStatus" class="about-feedback-footnote" role="status" aria-live="polite">涉及识别错误时，建议同时注明 OCR 引擎、模型和出错时间；可点击下方按钮附加本次错误日志。</div>
+                    <div class="about-feedback-actions">
+                        <div class="about-feedback-actions-left"><button id="pasteCurrentRuntimeErrorsButton" class="about-action-btn" type="button" onclick="pasteCurrentRuntimeErrors()"><i class="fas fa-file-lines mr-1"></i>粘贴本次错误日志</button></div>
+                        <div class="about-feedback-actions-right"><button class="about-action-btn about-action-primary" data-desktop-feedback-send type="button" onclick="sendAboutFeedback()"><i class="fas fa-paper-plane mr-1"></i>发送</button></div>
+                    </div>
+                    <section class="about-feedback-thread" aria-label="本机反馈记录">
+                        <div class="about-feedback-thread-head"><strong>本机反馈记录</strong><button class="about-action-btn" type="button" onclick="refreshDesktopFeedbackHistory()">刷新回复</button></div>
+                        <div id="desktopFeedbackHistory" class="about-feedback-thread-list"><div class="about-feedback-thread-empty">暂无本机反馈记录。</div></div>
+                    </section>
+                </section>
+            </div>
+            <div class="about-modal-footer"><button onclick="closeAboutModal()" class="about-action-btn" type="button">关闭</button></div>
+        </div>
+    </div>
+    <div id="downloadCenterModal" class="fixed inset-0 items-center justify-center" style="display:none;z-index:18000;background:rgba(15,23,42,0.28);" onclick="if(event.target===this) closeDownloadCenter()">
+        <div class="bg-white rounded-xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden" style="width:560px;max-width:92vw;max-height:78vh;">
+            <div class="flex items-center justify-between px-4 py-3 border-b border-slate-200 bg-slate-50">
+                <div class="flex items-center gap-2">
+                    <span class="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center"><i class="fas fa-download"></i></span>
+                    <div>
+                        <div class="text-sm font-bold text-slate-800">下载中心</div>
+                        <div id="downloadCenterCount" class="text-[10px] text-slate-400">正在读取本软件下载记录...</div>
+                    </div>
+                </div>
+                <button onclick="closeDownloadCenter()" class="w-8 h-8 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200 transition-colors" title="关闭"><i class="fas fa-times"></i></button>
+            </div>
+            <div class="px-4 py-3 border-b border-slate-100">
+                <div class="flex items-center gap-2">
+                    <div id="downloadCenterFolderPath" class="flex-1 min-w-0 text-[11px] text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 whitespace-nowrap overflow-hidden text-ellipsis" title="下载文件夹">正在读取下载文件夹...</div>
+                    <button onclick="_mikeOpenExportFolder('')" class="px-3 py-2 rounded-lg bg-indigo-600 text-white text-xs font-medium hover:bg-indigo-700 whitespace-nowrap" title="用资源管理器打开下载文件夹"><i class="fas fa-folder-open mr-1"></i>打开文件夹</button>
+                    <button id="downloadCenterRefreshBtn" onclick="refreshDownloadCenter()" class="w-9 h-9 rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 hover:text-indigo-600" title="刷新下载列表"><i class="fas fa-rotate-right"></i></button>
+                </div>
+            </div>
+            <div id="downloadCenterList" class="flex-1 overflow-y-auto" style="min-height:220px;max-height:430px;">
+                <div class="px-4 py-10 text-center text-xs text-slate-400">正在读取本软件下载记录...</div>
+            </div>
+            <div class="px-4 py-2.5 border-t border-slate-100 text-[10px] text-slate-400 bg-slate-50 flex items-center justify-between gap-3">
+                <span class="whitespace-nowrap">双击打开文件 · 右键菜单打开</span>
+                <span class="whitespace-nowrap">最多显示最近 80 个</span>
+            </div>
+        </div>
+    </div>
+
+    <div id="ocrToolPanel" class="fixed inset-0 bg-white z-[10000] flex-col font-sans">
+        <input type="file" id="ocrHiddenFileInput" class="hidden" onchange="handleOcrFileSelect(this)">
+        <!-- 顶部标题栏 -->
+        <div class="flex justify-between items-center px-4 py-2 border-b bg-white shadow-sm flex-none">
+                <div class="flex items-center gap-3 flex-grow overflow-hidden" style="margin-right: 1cm;">
+                    <!-- 头像显示框 -->
+                    <div id="ocrHeaderAvatar" class="w-8 h-8 rounded-lg overflow-hidden flex-none bg-slate-200 flex items-center justify-center text-slate-600">
+                        <svg viewBox="0 0 24 24" class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M12 5c2.5 0 4.5 1.5 5.5 4l2-4-2 1c1 2 1 4 0 6l-1 5H7.5l-1-5c-1-2-1-4 0-6l-2-1 2 4c1-2.5 3-4 5.5-4z" />
+                        </svg>
+                    </div>
+                    <!-- 标题 -->
+                    <h1 id="ocrMainTitle" class="text-base font-bold text-slate-800 tracking-tight leading-none flex-none" style="font-size:17px;">米壳OCR古籍智能整理系统 V7.7</h1>
+                    <div id="ocrFileNameModule" class="flex items-center gap-2 ml-2 flex-grow overflow-hidden">
+                        <span onclick="copyFileName()" title="复制文件名称" style="cursor:pointer;font-size:12px;color:#94a3b8;transition:color 0.15s;display:inline-flex;align-items:center;flex-shrink:0;" onmouseenter="this.style.color='#3b82f6'" onmouseleave="this.style.color='#94a3b8'"><i class="fas fa-copy"></i></span>
+                        <div class="flex-grow min-w-[4cm] p-1 rounded bg-slate-50 flex items-center shadow-sm overflow-hidden">
+                            <span id="ocrFileName" class="px-1 text-slate-400 font-medium whitespace-nowrap overflow-hidden text-ellipsis" style="font-size: 11px; width: 100%;">未加载文件</span>
+                        </div>
+                    </div>
+                </div>
+                <div class="flex items-center gap-2 flex-none">
+                    <button id="readerRightPaneToggle" onclick="toggleReaderRightPane()" class="h-[26px] px-2 flex items-center justify-center gap-1 rounded text-[11px] font-bold text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 shadow-sm transition-colors whitespace-nowrap" title="隐藏OCR结果与AI助手" aria-expanded="true"><i class="fas fa-compress-alt text-indigo-500"></i><span>隐藏OCR结果</span></button>
+                    <!-- OCR引擎选择框 -->
+                    <div class="flex items-center gap-2 mr-1">
+                        <span class="text-[11px] text-slate-500 whitespace-nowrap">OCR引擎</span>
+                        <div class="relative flex-shrink-0" style="min-width: 3.5cm;" onmouseenter="hoverShowOcrDropdown()" onmouseleave="hoverHideOcrDropdown()">
+                            <div id="ocrModelDisplay" class="w-fit min-w-full p-1 border border-slate-300 rounded text-[11px] bg-white cursor-pointer flex justify-between items-center gap-2 hover:border-indigo-500 transition-colors shadow-sm" onclick="toggleOcrApiDropdown(event)">
+                                <span id="currentOcrModel" class="whitespace-nowrap">正在加载 API...</span>
+                                <i class="fas fa-chevron-down text-[8px] text-slate-400"></i>
+                            </div>
+                            <div id="ocrApiList" class="hidden absolute top-full right-0 w-[300px] bg-white border border-slate-300 rounded-lg shadow-xl mt-1 z-[11000] max-h-[85vh] flex flex-col overflow-y-auto">
+                                <!-- 动态加载 -->
+                            </div>
+                        </div>
+                    </div>
+                    <label id="localPpOcrInterlinearRefineControl" class="flex items-center gap-1 text-[10px] text-slate-500 whitespace-nowrap cursor-pointer select-none" style="display:none;" title="开启后，本地 PP-OCRv6 三个档位均执行夹注复核；关闭可减少耗时">
+                        <input id="localPpOcrInterlinearRefine" type="checkbox" class="w-3 h-3 accent-indigo-600" onchange="setLocalPpOcrInterlinearRefine(this.checked)">
+                        <span>夹注复核</span>
+                    </label>
+                    <!-- AI引擎选择框 -->
+                    <div class="flex items-center gap-2 mr-0.5">
+                        <span class="text-[11px] text-slate-500 whitespace-nowrap">AI引擎</span>
+                        <div class="relative flex-shrink-0" style="min-width: 3.5cm;">
+                            <div id="ocrAiModelDisplay" class="w-fit min-w-full p-1 border border-slate-300 rounded text-[11px] bg-white cursor-pointer flex justify-between items-center gap-2 hover:border-indigo-500 transition-colors shadow-sm" onclick="toggleOcrAiModelOptions(event)">
+                                <span id="currentOcrAiModel" class="whitespace-nowrap">正在加载 AI...</span>
+                                <i class="fas fa-chevron-down text-[8px] text-slate-400"></i>
+                            </div>
+                            <div id="ocrAiModelOptions" class="hidden absolute top-full right-0 w-[262px] bg-white border border-slate-300 rounded-lg shadow-xl mt-1 z-[11000] max-h-[85vh] flex flex-col flex-wrap overflow-y-auto">
+                                <!-- 动态加载 -->
+                            </div>
+                            <input type="hidden" id="ocrAiModelSelector" value="">
+                            <input type="hidden" id="ocrAiModelName" value="">
+                        </div>
+                    </div>
+                    <div class="flex items-center gap-[13px] ml-[5px]">
+                        <!-- 主题切换 -->
+                        <div class="relative" style="flex-shrink:0;" onmouseenter="hoverShowDropdown(this)" onmouseleave="hoverHideDropdown(this)">
+                            <button id="themeToggleBtn" class="p-[3px] text-slate-400 hover:text-indigo-600 transition-colors select-none" title="切换主题" style="caret-color:transparent;">
+                                <i class="fas fa-palette text-base"></i>
+                            </button>
+                            <div id="themeDropdown" class="ocr-dropdown-content absolute top-full right-0 mt-1 bg-white border border-slate-200 rounded-lg shadow-xl min-w-[120px] py-1" style="display:none;">
+                                <div class="px-3 py-1.5 text-xs cursor-pointer hover:bg-slate-100 flex items-center gap-2" data-theme="print" onclick="setTheme('print')"><span class="w-3 h-3 rounded-full" style="background:#ffffff;display:inline-block;border:1px solid #0f6cbd"></span> 铅印</div>
+                                <div class="px-3 py-1.5 text-xs cursor-pointer hover:bg-slate-100 flex items-center gap-2" data-theme="scholar" onclick="setTheme('scholar')"><span class="w-3 h-3 rounded-full" style="background:#f5e6c8;display:inline-block;border:1px solid #c4a97d"></span> 书香</div>
+                                <div class="px-3 py-1.5 text-xs cursor-pointer hover:bg-slate-100 flex items-center gap-2" data-theme="light" onclick="setTheme('light')"><span class="w-3 h-3 rounded-full border border-slate-300" style="background:#f8fafc;display:inline-block"></span> 浅色</div>
+                                <div class="px-3 py-1.5 text-xs cursor-pointer hover:bg-slate-100 flex items-center gap-2" data-theme="dark" onclick="setTheme('dark')"><span class="w-3 h-3 rounded-full" style="background:#1e293b;display:inline-block;border:1px solid #475569"></span> 深色</div>
+                            </div>
+                        </div>
+                        <button id="downloadCenterBtn" onclick="openDownloadCenter()" class="p-[3px] text-slate-400 hover:text-indigo-600 transition-colors select-none" title="下载中心" style="caret-color: transparent;">
+                            <i class="fas fa-download text-base"></i>
+                        </button>
+                        <button onclick="showConfigModal()" class="p-[3px] text-slate-400 hover:text-indigo-600 transition-colors select-none" title="系统配置" style="caret-color: transparent;">
+                            <i class="fas fa-cog text-base transform scale-110"></i>
+                        </button>
+                        <button id="ocrFullScreenBtn" onclick="toggleOcrFullScreen()" class="ocr-tool-btn ocr-tool-btn-primary" style="padding: 4.5px 6.5px;">全屏</button>
+                    </div>
+                </div>
+        </div>
+
+        <!-- 内容区域 -->
+        <div class="ocr-panel-content">
+            <!-- 左侧：预览区 -->
+            <div id="ocrLeftPane" class="ocr-left-pane" style="flex: 5.5; position: relative;">
+                <div class="ocr-pane-header">
+                    <div class="ocr-pane-title flex items-center justify-start gap-[10px] pr-[5px] w-full">
+                        <div class="flex items-center gap-1 whitespace-nowrap">
+                            <i class="fas fa-file-image text-indigo-500"></i> 图像预览
+                        </div>
+                        <div class="flex items-center ml-0" style="gap:5px;">
+                            <button onclick="ocrOpenFile()" class="text-[12px] bg-white border border-slate-200 px-2 py-1 rounded hover:bg-slate-50 shadow-sm flex items-center whitespace-nowrap">打开</button>
+                            <button onclick="ocrRemoveFile()" class="text-[12px] bg-white border border-slate-200 px-2 py-1 rounded hover:bg-slate-50 shadow-sm flex items-center whitespace-nowrap">移除</button>
+                            
+                            <div class="ocr-split-button !h-[26px]" onmouseenter="hoverShowDropdown(this)" onmouseleave="hoverHideDropdown(this)">
+                                <div class="ocr-split-button-main !text-[12px] !px-1.5 !h-full flex items-center" onclick="ocrShowBookmarks()">书签</div>
+                                <div class="ocr-split-button-arrow !text-[10px] !h-full flex items-center !px-1.5" onclick="toggleOcrBookmarkMenu(event)">▼</div>
+                                <div class="ocr-dropdown-content !min-w-full" id="ocrBookmarkMenu" style="left: -1px; top: 100%; border-top-left-radius: 0; border-top-right-radius: 0;">
+                                    <div class="ocr-dropdown-item !px-1 text-left" onclick="toggleOcrAnnotation()">标注</div>
+                                </div>
+                            </div>
+                        </div>
+                        
+
+                        <button id="toggleViewBtn" onclick="toggleOcrView()" class="text-[12px] bg-white border border-slate-200 px-2.5 py-1 rounded hover:bg-slate-50 shadow-sm flex items-center gap-1" title="切换视图"><i class="fas fa-columns ocr-toggle-view-icon"></i></button>
+                        <button id="ocrOpenLastBtn" onclick="ocrOpenLastFile()" class="text-[12px] bg-white border border-slate-200 px-2 py-1 rounded hover:bg-slate-50 shadow-sm flex items-center gap-1" title="打开上次加载的文档或图片"><i class="fas fa-history text-indigo-500"></i>LAST</button>
+                        <div id="ocrInterlinearSettingsSplitBtn" class="ocr-split-button !ml-0" onmouseenter="hoverShowDropdown(this)" onmouseleave="hoverHideDropdown(this)">
+                            <div id="ocrInterlinearSettingsBtn" onclick="toggleInterlinearSettingsMenu(event)" class="ocr-split-button-main !text-[12px] !px-2 !py-1" title="设置夹注合并、括号和颜色选项">夹注处理</div>
+                            <div id="ocrInterlinearSettingsMenuBtn" onclick="toggleInterlinearSettingsMenu(event)" class="ocr-split-button-arrow !text-[11px] !px-1.5 !py-1" title="夹注处理选项" aria-expanded="false"><i class="fas fa-caret-down"></i></div>
+                            <div id="ocrInterlinearSettingsDropdown" class="ocr-dropdown-content absolute left-0 top-full z-[10002] rounded border border-slate-200 bg-white py-1 shadow-lg" style="display:none;width:100px;min-width:100px;white-space:nowrap">
+                                <label class="ocr-dropdown-item flex items-start gap-1 !px-1.5 py-2 text-left !text-[12px] leading-tight whitespace-nowrap" title="启用夹注识别后的处理；关闭后其余选项暂不可勾选">
+                                    <input id="ocrInterlinearPostprocessEnabled" type="checkbox" checked class="mt-0.5 accent-amber-700" onchange="setInterlinearPostprocessOption('enablePostprocess', this.checked)">
+                                    <span>增加后处理</span>
+                                </label>
+                                <label class="ocr-dropdown-item flex items-start gap-1 !px-1.5 py-2 text-left !text-[12px] leading-tight whitespace-nowrap" title="合并同一正文列中的左右两行夹注；连续夹注可保持同一组括号">
+                                    <input id="ocrInterlinearMergeWithinColumn" type="checkbox" checked class="mt-0.5 accent-amber-700" onchange="setInterlinearPostprocessOption('mergeWithinColumn', this.checked)">
+                                    <span>列内合并</span>
+                                </label>
+                                <label class="ocr-dropdown-item flex items-start gap-1 !px-1.5 py-2 text-left !text-[12px] leading-tight whitespace-nowrap" title="在夹注两侧添加〔〕">
+                                    <input id="ocrInterlinearAddBrackets" type="checkbox" checked class="mt-0.5 accent-amber-700" onchange="setInterlinearPostprocessOption('addBrackets', this.checked)">
+                                    <span>添加〔 〕</span>
+                                </label>
+                                <label class="ocr-dropdown-item flex items-start gap-1 !px-1.5 py-2 text-left !text-[12px] leading-tight whitespace-nowrap" title="在 OCR 结果中将夹注显示为褐色">
+                                    <input id="ocrInterlinearMarkBrown" type="checkbox" checked class="mt-0.5 accent-amber-700" onchange="setInterlinearPostprocessOption('markBrown', this.checked)">
+                                    <span>标为褐色</span>
+                                </label>
+                            </div>
+                        </div>
+                        <div id="ocrCenterlineSplitBtn" class="ocr-split-button !ml-0" onmouseenter="hoverShowDropdown(this)" onmouseleave="hoverHideDropdown(this)">
+                            <div id="ocrCenterlineMarkBtn" onclick="toggleCenterlineMarking('book')" class="ocr-split-button-main !text-[12px] !px-2 !py-1 flex items-center gap-1" title="手动框选古籍版心范围，以便排除该区域文字，&#10;或移至正文末尾。也可框选眉批、书耳等内容。"><i class="fas fa-crop-alt text-amber-700"></i>标记版心</div>
+                            <div id="ocrCenterlineMenuBtn" onclick="toggleCenterlineMenu(event)" class="ocr-split-button-arrow !text-[11px] !px-1.5 !py-1" title="版心标记选项" aria-expanded="false"><i class="fas fa-caret-down"></i></div>
+                            <div id="ocrCenterlineDropdown" class="ocr-dropdown-content absolute top-full z-[10002] rounded border border-slate-200 bg-white py-1 shadow-lg" style="display:none;left:-1px;top:100%;width:calc(100% + 2px);min-width:0;box-sizing:border-box;white-space:nowrap">
+                                <button type="button" class="ocr-dropdown-item w-full px-3 py-2 text-left text-[12px]" onclick="cancelCenterlineMarks()">取消标记</button>
+                                <div class="my-1 border-t border-amber-200"></div>
+                                <div id="ocrCenterlineScopeOptions" role="radiogroup" aria-label="版心标记范围">
+                                    <label class="ocr-dropdown-item ocr-centerline-scope-option"><input id="ocrCenterlineScopeBook" type="radio" name="ocrCenterlineScope" value="book" checked onclick="markCenterlineForWholeBook()"><span>标记全书</span></label>
+                                    <label class="ocr-dropdown-item ocr-centerline-scope-option"><input id="ocrCenterlineScopePage" type="radio" name="ocrCenterlineScope" value="page" onclick="markCenterlineForCurrentPage()"><span>标记本页</span></label>
+                                    <label class="ocr-dropdown-item ocr-centerline-scope-option"><input id="ocrCenterlineScopeOdd" type="radio" name="ocrCenterlineScope" value="odd" onclick="markCenterlineForOddPages()"><span>标记奇数页</span></label>
+                                    <label class="ocr-dropdown-item ocr-centerline-scope-option"><input id="ocrCenterlineScopeEven" type="radio" name="ocrCenterlineScope" value="even" onclick="markCenterlineForEvenPages()"><span>标记偶数页</span></label>
+                                </div>
+                                <div class="my-1 border-t border-amber-200"></div>
+                                <label class="ocr-dropdown-item flex items-start gap-1 !px-1.5 py-2 text-left !text-[12px] leading-tight whitespace-nowrap" title="识别并保留所标版心区域的文字">
+                                    <input id="ocrCenterlineRetain" type="checkbox" checked class="mt-0.5 accent-amber-700" onchange="setCenterlinePostprocessOption('retainCenterline', this.checked)">
+                                    <span>保留版心</span>
+                                </label>
+                                <label class="ocr-dropdown-item flex items-start gap-1 !px-1.5 py-2 text-left !text-[12px] leading-tight whitespace-nowrap" title="将版心文字移至该页原文末尾">
+                                    <input id="ocrCenterlineMoveToEnd" type="checkbox" checked class="mt-0.5 accent-amber-700" onchange="setCenterlinePostprocessOption('moveToEnd', this.checked)">
+                                    <span>版心后置</span>
+                                </label>
+                                <label class="ocr-dropdown-item flex items-start gap-1 !px-1.5 py-2 text-left !text-[12px] leading-tight whitespace-nowrap" title="为版心文字添加方括号">
+                                    <input id="ocrCenterlineAddBrackets" type="checkbox" checked class="mt-0.5 accent-amber-700" onchange="setCenterlinePostprocessOption('addBrackets', this.checked)">
+                                    <span>添加 [ ]</span>
+                                </label>
+                                <label class="ocr-dropdown-item flex items-start gap-1 !px-1.5 py-2 text-left !text-[12px] leading-tight whitespace-nowrap" title="在 OCR 结果中将版心文字显示为褐色">
+                                    <input id="ocrCenterlineMarkBrown" type="checkbox" checked class="mt-0.5 accent-amber-700" onchange="setCenterlinePostprocessOption('markBrown', this.checked)">
+                                    <span>标为褐色</span>
+                                </label>
+                            </div>
+                        </div>
+                        <div id="ocrReaderDividerSplitBtn" class="ocr-split-button !ml-0 !h-[26px]" onmouseenter="hoverShowDropdown(this)" onmouseleave="hoverHideDropdown(this)">
+                            <div id="ocrReaderDividerMenuMain" onclick="addReaderDividerDirectly('horizontal')" class="ocr-split-button-main !text-[12px] !px-2 !h-full flex items-center gap-1" title="适用于拼版影印页面、含眉批页面、两截版，&#10;横竖分栏均可，可标记多条分栏线，&#10;支持自定义识别顺序。"><i class="fas fa-columns text-indigo-500"></i>分栏</div>
+                            <div id="ocrReaderDividerMenuToggle" onclick="toggleReaderDividerMenu(event)" class="ocr-split-button-arrow !text-[10px] !h-full flex items-center !px-1.5" title="分栏选项" aria-expanded="false"><i class="fas fa-caret-down"></i></div>
+                            <div id="ocrReaderDividerDropdown" class="ocr-dropdown-content absolute left-0 top-full z-[10002] rounded border border-slate-200 bg-white py-1 shadow-lg" style="display:none;min-width:0;width:114px;max-width:calc(100vw - 24px);white-space:nowrap;box-sizing:border-box">
+                                <button type="button" class="ocr-dropdown-item w-full px-3 py-2 text-left text-[12px] flex items-center gap-2" onclick="startReaderDividerDrawing('horizontal')"><i class="fas fa-grip-lines w-3 text-center"></i><span>水平分栏</span></button>
+                                <button type="button" class="ocr-dropdown-item w-full px-3 py-2 text-left text-[12px] flex items-center gap-2" onclick="startReaderDividerDrawing('vertical')"><i class="fas fa-grip-lines-vertical w-3 text-center"></i><span>竖直分栏</span></button>
+                                <button type="button" class="ocr-dropdown-item w-full px-3 py-2 text-left text-[12px] flex items-center gap-2" onclick="startReaderReadingOrder()"><i class="fas fa-sort-numeric-down w-3 text-center"></i><span>指定阅读顺序</span></button>
+                                <button type="button" class="ocr-dropdown-item w-full px-3 py-2 text-left text-[12px] flex items-center gap-2" onclick="clearReaderDividers()"><i class="fas fa-trash-alt w-3 text-center"></i><span>清除所有分栏</span></button>
+                                <div style="height:1px;margin:4px 0;background:#e2e8f0"></div>
+                                <label id="ocrReaderDividerApplyAllLabel" class="ocr-dropdown-item" onclick="event.stopPropagation()"><input id="ocrReaderDividerApplyAll" type="checkbox"><span>应用到全文档</span></label>
+                            </div>
+                        </div>
+                        <!-- 识别按钮 (右侧) -->
+                        <div id="ocrMainSplitBtn" class="ocr-split-button !bg-green-500 !border-green-600" onmouseenter="hoverShowDropdown(this)" onmouseleave="hoverHideDropdown(this)">
+                            <div class="ocr-split-button-main !text-[12px] !text-white !border-r-green-400 hover:!bg-green-600 hover:!text-white" id="ocrMainBtn" onclick="startOcrProcess()">识别本页</div>
+                            <div class="ocr-split-button-arrow !text-[10px] !text-white hover:!bg-green-600 hover:!text-white" onclick="toggleOcrBtnMenu(event)">▼</div>
+                            <div class="ocr-dropdown-content !min-w-0 !w-[calc(100%+2px)]" id="ocrBtnMenu" style="left: -1px; top: 100%; border-top-left-radius: 0; border-top-right-radius: 0;">
+                                <div class="ocr-dropdown-item !px-0 !pl-[10px] text-left" onclick="setOcrAction('page')">识别本页</div>
+                                <div class="ocr-dropdown-item !px-0 !pl-[10px] text-left" onclick="setOcrAction('doc')">识别文档</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <div class="ocr-scroll-area relative" id="ocrPreviewArea" oncontextmenu="showOcrLeftMenu(event)"
+                     ondragover="handleOcrDragOver(event)"
+                     ondragleave="handleOcrDragLeave(event)"
+                     ondrop="handleOcrDrop(event)">
+                    <!-- 拖拽覆盖层 -->
+                    <div id="ocrDragOverlay" class="absolute inset-0 bg-indigo-50/80 border-2 border-dashed border-indigo-400 z-50 flex flex-col items-center justify-center pointer-events-none hidden">
+                        <i class="fas fa-file-upload text-4xl text-indigo-500 mb-2"></i>
+                        <span class="text-indigo-700 font-bold">释放文件以加载</span>
+                    </div>
+                    <!-- 浮动旋转控制条 (在预览容器顶部居中，不随图片加载清除) -->
+                    <div id="ocrFineRotateBar" style="display:none;position:absolute;top:48px;left:50%;transform:translateX(-50%);z-index:1001;align-items:center;gap:6px;padding:3px 10px;background:rgba(255,255,255,0.95);border-radius:6px;box-shadow:0 2px 8px rgba(0,0,0,0.15);font-size:12px;color:#0369a1;white-space:nowrap;">
+                        <span style="font-weight:600;">旋转</span>
+                        <button onclick="ocrFineRotate(-0.5)" style="width:22px;height:22px;border:1px solid #7dd3fc;border-radius:3px;background:white;cursor:pointer;font-size:14px;display:inline-flex;align-items:center;justify-content:center;">−</button>
+                        <input type="number" id="ocrFineRotateInput" value="0" step="0.5" style="width:55px;text-align:center;border:1px solid #7dd3fc;border-radius:3px;padding:1px 4px;font-size:12px;" oninput="ocrApplyFineRotate(this.value)">
+                        <span>°</span>
+                        <button onclick="ocrFineRotate(0.5)" style="width:22px;height:22px;border:1px solid #7dd3fc;border-radius:3px;background:white;cursor:pointer;font-size:14px;display:inline-flex;align-items:center;justify-content:center;">+</button>
+                        <button onclick="ocrFineRotate(0)" style="margin-left:4px;padding:1px 8px;border:1px solid #7dd3fc;border-radius:3px;background:white;cursor:pointer;font-size:11px;display:inline-flex;align-items:center;">重置</button>
+                        <button onclick="hideOcrFineRotate()" style="margin-left:4px;padding:1px 6px;border:1px solid #fca5a5;border-radius:3px;background:#fef2f2;cursor:pointer;font-size:11px;color:#dc2626;display:inline-flex;align-items:center;">✕</button>
+                    </div>
+                    <!-- 九宫格参考线 canvas (覆盖在图像上) -->
+                    <canvas id="ocrGridOverlay" style="display:none;position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:1000;"></canvas>
+                    <div class="ocr-preview-container">
+                        <div id="ocrImageContainer" class="relative flex justify-center outline-none" tabindex="0">
+                            <!-- PDF/Image 渲染位置 -->
+                            <div id="ocrNoFileHint" class="text-slate-600 flex flex-col items-center justify-center text-center cursor-pointer hover:bg-slate-50 rounded-2xl transition-all border-2 border-dashed border-slate-200" style="margin-top: 75px; width: 300px; height: 333px;" onclick="ocrOpenFile()">
+                                <div class="flex items-center justify-center gap-2 mb-6 opacity-40">
+                                    <i class="fas fa-file-image text-7xl"></i>
+                                    <div class="relative inline-flex">
+                                        <i class="fas fa-file text-7xl"></i>
+                                        <span class="absolute bottom-0 right-0 text-[13px] font-bold bg-white px-0.5 leading-tight" style="color:#dc2626">PDF</span>
+                                    </div>
+                                </div>
+                                <div class="space-y-2">
+                                    <p class="text-lg font-medium text-slate-700">点击浏览本地文件</p>
+                                    <p class="text-slate-400">支持拖拽、粘贴（Ctrl+V）</p>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <div id="ocrZoomControls" class="ocr-btn-group ocr-preview-zoom-controls" role="group" aria-label="图像缩放，可拖动调整位置" title="拖动缩放控制组可在图版预览框内移动">
+                    <div class="ocr-btn-group-item !text-[11px]" onclick="ocrZoomOut()" title="缩小"><i class="fas fa-search-minus"></i></div>
+                    <div class="ocr-btn-group-item !text-[11px]" id="ocrZoomDisplay" onclick="ocrZoomReset()" title="适应页面">100%</div>
+                    <div class="ocr-btn-group-item !text-[11px]" onclick="ocrZoomIn()" title="放大"><i class="fas fa-search-plus"></i></div>
+                </div>
+                <div id="ocrPreviewBottomControls" aria-label="页面翻页控件">
+                    <div id="ocrPageNavControls" class="ocr-btn-group" role="group" aria-label="页面翻页">
+                        <button onclick="ocrPrevPage()" class="ocr-btn-group-item !px-2 !text-[11px] text-slate-400 hover:text-indigo-600" title="长按可快速翻页" aria-label="上一页，长按可快速翻页"><i class="fas fa-chevron-left"></i></button>
+                        <div id="ocrPageNavDragHandle" class="ocr-btn-group-item !px-2 !text-[11px] gap-1 cursor-default" title="拖动此处可移动翻页控制组">
+                            <input type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" id="ocrCurrentPage" value="1" class="w-[36px] text-center outline-none text-[11px] bg-transparent font-medium text-slate-600" title="输入页码后按 Enter 跳转" aria-label="当前页码，输入后按 Enter 跳转">
+                            <span class="text-[10px] text-slate-400">/</span>
+                            <span id="ocrTotalPages" class="text-[10px] text-slate-400">?</span>
+                        </div>
+                        <button onclick="ocrNextPage()" class="ocr-btn-group-item !px-2 !text-[11px] text-slate-400 hover:text-indigo-600" title="长按可快速翻页" aria-label="下一页，长按可快速翻页"><i class="fas fa-chevron-right"></i></button>
+                    </div>
+                </div>
+                <!-- 浮动翻页按钮（固定在预览区两侧，不随滚动移动） -->
+                <button onclick="ocrPrevPage()" class="ocr-side-page-btn" title="长按可快速翻页" aria-label="上一页，长按可快速翻页" style="left:8px;">
+                    <i class="fas fa-chevron-left"></i>
+                </button>
+                <button onclick="ocrNextPage()" class="ocr-side-page-btn" title="长按可快速翻页" aria-label="下一页，长按可快速翻页" style="right:8px;">
+                    <i class="fas fa-chevron-right"></i>
+                </button>
+            </div>
+
+            <!-- 分隔条 -->
+            <div id="ocrResizer" class="ocr-divider"></div>
+
+            <!-- 左栏折叠按钮（放在分隔条与右栏之间，始终可点击） -->
+            <button id="ocrLeftPanelToggle" onclick="toggleOcrLeftPanel()" title="点击折叠左栏，进入AI古文研读模式"
+                style="writing-mode:vertical-lr;padding:5px 1px;font-size:11px;background:white;border:1px solid #d1d5db;border-radius:0;cursor:pointer;color:#64748b;display:flex;align-items:center;justify-content:center;gap:0;height:auto;min-height:50px;align-self:stretch;flex-shrink:0;margin:0;width:18px;min-width:18px;max-width:18px;box-sizing:border-box;"
+                onmouseenter="this.style.background=this._themeHoverBg||'#f1f5f9'" onmouseleave="this.style.background=this._themeBg||'white'">
+                <i class="fas fa-chevron-left" style="font-size:8px"></i>
+                <i class="fas fa-chevron-right" style="font-size:8px;display:none"></i>
+            </button>
+
+            <!-- 右侧：编辑区 -->
+            <div id="ocrRightPane" class="ocr-right-pane" style="flex: 4.5;">
+                <div class="ocr-pane-header">
+                    <div class="ocr-pane-title flex items-center justify-between w-full" style="padding-top:4px;">
+                        <div class="flex items-center gap-2">
+                            <span onclick="ocrCopyResultText()" title="复制识别结果" style="cursor:pointer;font-size:13px;color:#6366f1;transition:color 0.15s;display:inline-flex;align-items:center" onmouseenter="this.style.color='#4f46e5'" onmouseleave="this.style.color='#6366f1'"><i class="fas fa-copy"></i></span>
+                            <span id="ocrRightPaneTitle">OCR结果</span>
+                        </div>
+                        <div class="flex items-center gap-2">
+                            <button onclick="ocrShowReplaceDialog()" class="text-[12px] bg-white border border-slate-200 px-2 h-[26px] rounded hover:bg-slate-50 shadow-sm flex items-center justify-center" title="查找替换"><i class="fas fa-search text-sm"></i></button>
+                            <button onclick="ocrSave()" class="text-[12px] bg-white border border-slate-200 px-2 h-[26px] rounded hover:bg-slate-50 shadow-sm flex items-center justify-center" title="保存"><i class="fas fa-save text-sm"></i></button>
+
+                            <button onclick="ocrUndo()" class="text-[12px] bg-white border px-2 h-[26px] rounded hover:bg-slate-100 shadow-sm flex items-center justify-center" title="撤销"><i class="fas fa-undo text-sm"></i></button>
+                            <button onclick="ocrRedo()" class="text-[12px] bg-white border px-2 h-[26px] rounded hover:bg-slate-100 shadow-sm flex items-center justify-center" title="恢复"><i class="fas fa-redo text-sm"></i></button>
+                            
+                            <!-- AI 功能按钮移至此处 -->
+                            <div id="ocrTtsDropdown" class="ocr-split-button !h-[26px] !ml-[2px]">
+                                <div id="ocrTtsToggleBtn" class="ocr-split-button-main !text-[12px] !px-1.5 !h-full flex items-center" onclick="ocrTtsToggle(event)" title="朗读选中文本；未选择时朗读全文（Ctrl+R）">朗读</div>
+                                <div id="ocrTtsMenuToggle" class="ocr-split-button-arrow !text-[10px] !h-full flex items-center !px-1.5" onmouseenter="hoverShowDropdown(document.getElementById('ocrTtsDropdown'))" onclick="toggleOcrTtsMenu(event)" aria-expanded="false" title="朗读设置">▼</div>
+                                <div id="ocrTtsMenu" class="ocr-dropdown-content" style="left:-1px;right:auto;top:100%;bottom:auto;width:150px;min-width:150px;max-width:calc(100vw - 16px);box-sizing:border-box;max-height:min(55vh,360px);overflow:auto;padding:7px;z-index:10020;border-top-left-radius:0;border-top-right-radius:0;">
+                                    <label class="flex flex-col gap-1 px-1 py-1 text-[11px] text-slate-700">语速
+                                        <select id="ocrTtsRateSelect" onchange="ocrTtsSetRate(this.value)" class="w-full h-[24px] px-1 text-[11px] bg-white border border-slate-300 rounded">
+                                            <option value="0.5">0.5 倍</option><option value="0.8">0.8 倍</option><option value="0.9">0.9 倍</option><option value="1" selected>1.0 倍</option><option value="1.2">1.2 倍</option><option value="1.3">1.3 倍</option><option value="1.5">1.5 倍</option><option value="2">2.0 倍</option>
+                                        </select>
+                                    </label>
+                                    <label class="flex flex-col gap-1 px-1 py-1 text-[11px] text-slate-700">朗读语音
+                                        <select id="ocrTtsVoiceSelect" onchange="ocrTtsSetVoice(this.value)" class="w-full h-[24px] px-1 text-[10px] bg-white border border-slate-300 rounded"><option value="auto">默认中文语音</option></select>
+                                    </label>
+                                    <button onclick="ocrTtsStop(event)" class="w-full mt-1 px-2 py-1 text-left text-[11px] text-slate-700 rounded hover:bg-slate-100">停止朗读</button>
+                                </div>
+                            </div>
+                            <button id="ocrToggleLayoutBtn" onclick="toggleOcrLayout()" class="text-[12px] bg-white border border-slate-200 px-1.5 h-[26px] rounded hover:bg-slate-50 shadow-sm flex items-center justify-center leading-none" title="横竖排切换">横竖</button>
+                            <button id="ocrReverseOrderBtn" onclick="reverseOcrOrder()" class="text-[12px] bg-white border border-slate-200 px-1.5 h-[26px] rounded hover:bg-slate-50 shadow-sm flex items-center justify-center leading-none" title="将当前行/列序倒序排列">逆列</button>
+                            <button id="ocrMergeRestoreBtn" onclick="toggleOcrMergeRestore()" class="text-[12px] bg-white border border-slate-200 px-1.5 h-[26px] rounded hover:bg-slate-50 shadow-sm flex items-center justify-center leading-none">合行</button>
+                            <button id="ocrPunctuationTopBtn" onmousedown="event.preventDefault()" onclick="ocrApplyTool('punct')" class="text-[12px] bg-white border border-slate-200 px-2 h-[26px] rounded hover:bg-indigo-50 hover:border-indigo-200 hover:text-indigo-600 shadow-sm flex items-center justify-center" title="AI标点">AI标点</button>
+                            <!-- AI理校分体按钮 -->
+                            <div id="ocrAiCheckSplitBtn" class="ocr-split-button !h-[26px] !ml-[2px]" onmouseenter="hoverShowDropdown(this)" onmouseleave="hoverHideDropdown(this)">
+                                <div class="ocr-split-button-main !text-[12px] !px-1.5 !h-full flex items-center" onclick="ocrAiCheck()">AI理校</div>
+                                <div class="ocr-split-button-arrow !text-[10px] !h-full flex items-center !px-1.5" onclick="toggleOcrAiCheckMenu(event)">▼</div>
+                                <div class="ocr-dropdown-content !min-w-[120px] !w-auto text-center" id="ocrAiCheckMenu" style="left: -1px; top: 100%; border-top-left-radius: 0; border-top-right-radius: 0;">
+                                    <div class="ocr-dropdown-item !px-1 !text-[11px]" onclick="ocrAiCheck('multimodal')">多模态对校</div>
+                                    <div class="ocr-dropdown-item !px-1" onclick="ocrAcceptCollationMarks()">采纳校记</div>
+                                    <div class="ocr-dropdown-item !px-1" onclick="ocrRemoveMarks()">去除标记</div>
+                                </div>
+                            </div>
+
+                            <button id="ocrImportBtn" onclick="ocrImportFile()" class="text-[12px] bg-white border px-2 h-[26px] rounded hover:bg-slate-100 shadow-sm flex items-center justify-center" title="导入JSON/TXT/MD">导入</button>
+                            <div class="ocr-dropdown relative" onmouseenter="hoverShowDropdown(this)" onmouseleave="hoverHideDropdown(this)">
+                                <button onclick="toggleOcrExportMenu(event)" class="text-[12px] bg-white border px-3 h-[26px] rounded hover:bg-slate-100 shadow-sm flex items-center justify-center w-[60px] whitespace-nowrap pl-2 pr-1">导出 <i class="fas fa-chevron-down text-[7px] ml-0.5"></i></button>
+                                <div class="ocr-dropdown-content !min-w-0 w-[62px] text-center" id="ocrExportMenu" style="right: 0; left: auto; top: 100%;">
+                                    <div class="ocr-dropdown-item !px-0" onclick="ocrExport('txt')">TXT</div>
+                                    <div class="ocr-dropdown-item !px-0" onclick="ocrExport('md')">MD</div>
+                                    <div class="ocr-dropdown-item !px-0" onclick="ocrExport('html')">HTML</div>
+                                    <div class="ocr-dropdown-item !px-0" onclick="ocrExport('json')">JSON</div>
+                                    <div class="ocr-dropdown-item !px-0" onclick="ocrExport('docx')">DOCX</div>
+                                    <div class="ocr-dropdown-item !px-0" onclick="ocrExport('pdf-s')">PDF-S</div>
+                                <div id="ocrSendToEvalButton" class="ocr-dropdown-item !px-0" style="display:none;border-top:1px solid #e2e8f0;color:#059669;" onclick="ocrSendToEval()">测评</div>
+                                </div>
+                            </div>
+
+                        </div>
+                    </div>
+                </div>
+                <div class="flex-grow flex flex-row min-h-0 relative">
+                    <!-- 左侧按钮组 (纵向视图时显示) -->
+                    <div id="ocrVerticalLeftBar" class="hidden flex-none flex flex-col gap-1.5 p-2 bg-slate-50/50 overflow-y-auto" style="width: 82px;"></div>
+                    
+                    <!-- 左侧拖拽条 -->
+                    <div id="ocrVerticalLeftResizer" class="ocr-divider hidden" style="width: 4px; cursor: ew-resize;"></div>
+
+                    <div id="ocrEditorContainer" class="flex-grow flex flex-col min-h-0 relative">
+                        <div class="ocr-scroll-area pt-6 pb-6 pl-6 pr-8 flex-grow" oncontextmenu="showOcrRightMenu(event)" style="padding-right:16px;overflow:auto;contain:strict;">
+                            <div id="ocrResultEditor" class="ocr-text-editor" contenteditable="true" placeholder="识别结果将在此显示..."></div>
+                        </div>
+                        <div class="ocr-editor-bottombar flex items-center gap-[8px] rounded-full mx-[5px] my-[3px] px-[6px] py-[3px] shadow-sm flex-none" style="margin-right:51px;">
+                            <div id="ocrModelNameDisplay" class="text-[10px] text-slate-500 bg-white px-2 py-[2px] rounded-full border border-slate-200 shadow-sm whitespace-nowrap" style="max-width:150px;overflow:hidden;text-overflow:ellipsis;display:none;"></div>
+                            <div class="flex items-center gap-[8px]" style="margin-left:auto;">
+                            <div class="text-[10px] text-slate-500 bg-white px-2 py-[2px] rounded-full border border-slate-200 shadow-sm pointer-events-none whitespace-nowrap" id="ocrEditorStats">0字</div>
+                            <button onclick="if(confirm('确定要清空OCR结果栏的所有内容吗？')){var e=document.getElementById('ocrResultEditor');if(e){e.innerHTML='';showToast('已清空');}}" class="text-[10px] text-red-400 bg-white w-[18px] h-[18px] rounded-full border border-red-200 shadow-sm flex items-center justify-center hover:bg-red-50 hover:text-red-600 cursor-pointer" title="清空OCR结果">✕</button>
+                            <!-- 颜色标记块 -->
+                            <div class="flex items-center gap-[5px]" style="margin-right:-6px">
+                                <span onmousedown="event.preventDefault();applyOcrColor('bg','#FFFF00')" title="高亮标黄" style="display:inline-block;width:16px;height:16px;border-radius:3px;background:#FFFF00;border:1px solid #CCCC00;cursor:pointer;box-shadow:0 1px 2px rgba(0,0,0,0.15);transition:transform 0.1s" onmouseenter="this.style.transform='scale(1.2)'" onmouseleave="this.style.transform='scale(1)'"></span>
+                                <span onmousedown="event.preventDefault();applyOcrColor('text','#FF0000')" title="文字标红" style="display:inline-block;width:16px;height:16px;border-radius:3px;background:#FF0000;border:1px solid #CC0000;cursor:pointer;box-shadow:0 1px 2px rgba(0,0,0,0.15);transition:transform 0.1s" onmouseenter="this.style.transform='scale(1.2)'" onmouseleave="this.style.transform='scale(1)'"></span>
+                                <span onmousedown="event.preventDefault();applyOcrColor('text','#0000FF')" title="文字标蓝" style="display:inline-block;width:16px;height:16px;border-radius:3px;background:rgb(0,0,250);border:1px solid #0000CC;cursor:pointer;box-shadow:0 1px 2px rgba(0,0,0,0.15);transition:transform 0.1s" onmouseenter="this.style.transform='scale(1.2)'" onmouseleave="this.style.transform='scale(1)'"></span>
+                                <span onmousedown="event.preventDefault();applyOcrColor('text','#00CC00')" title="文字标亮绿" style="display:inline-block;width:16px;height:16px;border-radius:3px;background:#00CC00;border:1px solid #009900;cursor:pointer;box-shadow:0 1px 2px rgba(0,0,0,0.15);transition:transform 0.1s" onmouseenter="this.style.transform='scale(1.2)'" onmouseleave="this.style.transform='scale(1)'"></span>
+                            </div>
+                            <!-- 格式按钮 -->
+                            <div class="flex items-center gap-[2px] border-l border-slate-300 pl-[8px] ml-[4px]">
+                                <span onmousedown="event.preventDefault();applyOcrFormat('bold')" title="加粗" style="display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:3px;cursor:pointer;font-size:13px;font-weight:bold;color:#334155;transition:all 0.1s" onmouseenter="this.style.background='#E2E8F0'" onmouseleave="this.style.background=''">B</span>
+                                <span onmousedown="event.preventDefault();applyOcrFormat('italic')" title="斜体" style="display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:3px;cursor:pointer;font-size:14px;font-style:italic;color:#334155;transition:all 0.1s" onmouseenter="this.style.background='#E2E8F0'" onmouseleave="this.style.background=''">I</span>
+                                <span onmousedown="event.preventDefault();applyOcrFormat('underline')" title="下划线" style="display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:3px;cursor:pointer;font-size:13px;text-decoration:underline;color:#334155;transition:all 0.1s" onmouseenter="this.style.background='#E2E8F0'" onmouseleave="this.style.background=''">U</span>
+                                <span onmousedown="event.preventDefault();applyOcrFormat('strikethrough')" title="删除线" style="display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:3px;cursor:pointer;font-size:14px;text-decoration:line-through;color:#334155;transition:all 0.1s" onmouseenter="this.style.background='#E2E8F0'" onmouseleave="this.style.background=''">A</span>
+                            </div>
+
+                            <div class="flex items-center gap-0.5">
+                                <button id="ocrColumnToggleBtn" onclick="toggleOcrColumn()" class="w-6 h-6 flex items-center justify-center bg-white border border-slate-300 rounded hover:text-indigo-600 mr-0.5 text-xs" title="分栏显示">
+                                    <svg viewBox="0 0 14 14" width="12" height="12" style="display:block"><rect x="1" y="1" width="5" height="12" rx="1" fill="none" stroke="currentColor" stroke-width="1.5"/><rect x="8" y="1" width="5" height="12" rx="1" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
+                                </button>
+                                <button id="ocrPageModeBtn" onclick="toggleOcrPageMode()" class="w-6 h-6 flex items-center justify-center bg-white border border-slate-300 rounded hover:text-indigo-600 mr-0.5 text-xs" title="单页/连续视图">
+                                    <svg id="ocrPageModeIconSingle" viewBox="0 0 14 14" width="12" height="12" style="display:block"><rect x="2" y="1" width="10" height="12" rx="0.5" fill="none" stroke="currentColor" stroke-width="1.2"/><line x1="4" y1="4" x2="10" y2="4" stroke="currentColor" stroke-width="0.6" opacity="0.4"/><line x1="4" y1="6" x2="10" y2="6" stroke="currentColor" stroke-width="0.6" opacity="0.4"/></svg>
+                                    <svg id="ocrPageModeIconMulti" viewBox="0 0 14 14" width="12" height="12" style="display:none"><rect x="1" y="0.5" width="10" height="7" rx="0.5" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="3" y="1.5" width="10" height="7" rx="0.5" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="5" y="2.5" width="10" height="7" rx="0.5" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>
+                                </button>
+                                <div class="dropdown dropdown-up">
+                                    <button class="w-6 h-6 flex items-center justify-center bg-white border border-slate-300 rounded hover:text-indigo-600 mr-0.5" title="调整行距">
+                                        <i class="fas fa-text-height text-xs"></i>
+                                    </button>
+                                    <div class="dropdown-content" style="min-width: 60px;">
+                                        <button onclick="setOcrLineHeight('1.0')">1.0倍</button>
+                                        <button onclick="setOcrLineHeight('1.1')">1.1倍</button>
+                                        <button onclick="setOcrLineHeight('1.2')">1.2倍</button>
+                                        <button onclick="setOcrLineHeight('1.3')">1.3倍</button>
+                                        <button onclick="setOcrLineHeight('1.5')">1.5倍</button>
+                                        <button onclick="setOcrLineHeight('2.0')">2.0倍</button>
+                                    </div>
+                                </div>
+                                
+                                <button id="ocrFontSizeDownBtn" class="w-6 h-6 flex items-center justify-center bg-white border border-slate-300 rounded hover:text-indigo-600 mr-0.5 text-xs">A-</button>
+                                <input type="text" id="ocrFontSizeInput" class="w-8 h-6 flex items-center justify-center bg-white border border-slate-300 rounded text-center text-xs" value="14" onkeypress="if(event.key === 'Enter') updateOcrFontSizeFromInput()">
+                                <button id="ocrFontSizeUpBtn" class="w-6 h-6 flex items-center justify-center bg-white border border-slate-300 rounded hover:text-indigo-600 text-xs">A+</button>
+                            </div>
+                            </div> <!-- end right-group wrapper -->
+                        </div>
+                    </div>
+
+                    <!-- 右侧拖拽条 -->
+                    <div id="ocrVerticalRightResizer" class="ocr-divider hidden" style="width: 4px; cursor: ew-resize;"></div>
+
+                    <!-- 右侧按钮组 (纵向视图时显示) -->
+                    <div id="ocrVerticalRightBar" class="hidden flex-none flex flex-col gap-1.5 p-2 bg-slate-50/50 overflow-y-auto" style="width: 82px;"></div>
+                </div>
+
+                <!-- 右侧底部控制栏 -->
+                <div id="ocrToolbarBottom" class="ocr-toolbar-bottom flex-none px-1 py-3 border-t bg-slate-50/50 relative">
+                    <!-- 折叠/展开按钮 -->
+                    <button id="ocrToolbarToggleBtn" onmouseenter="toggleOcrToolbar()" class="absolute top-0 right-2 bg-slate-200 hover:bg-slate-300 text-slate-600 px-2 py-[6px] rounded-t text-xs transition-colors z-10" style="transform:translateY(-100%);padding-bottom:11px;" title="折叠/展开工具栏">
+                        <i class="fas fa-chevron-down"></i>
+                    </button>
+                    <div id="ocrToolbarContent" class="grid grid-cols-[1fr,62px] gap-[2px] items-stretch">
+                        <div class="flex flex-col gap-[7px]">
+                            <!-- 第一行: AI 按钮 -->
+                            <div id="ocrAiButtonRow" class="grid grid-cols-9 gap-[7px]">
+                                <button onmousedown="event.preventDefault()" onclick="ocrApplyTool('poetry')" class="text-[11px] bg-white border border-slate-200 py-1.5 px-[10.5px] rounded hover:bg-indigo-50 hover:border-indigo-200 hover:text-indigo-600 shadow-sm transition-all font-medium" title="AI笺注">AI笺注</button>
+                                <button onmousedown="event.preventDefault()" onclick="ocrApplyTool('brief')" class="text-[11px] bg-white border border-slate-200 py-1.5 px-[10.5px] rounded hover:bg-indigo-50 hover:border-indigo-200 hover:text-indigo-600 shadow-sm transition-all font-medium" title="AI简释">AI简释</button>
+                                <button onmousedown="event.preventDefault()" onclick="ocrApplyTool('detail')" class="text-[11px] bg-white border border-slate-200 py-1.5 px-[10.5px] rounded hover:bg-indigo-50 hover:border-indigo-200 hover:text-indigo-600 shadow-sm transition-all font-medium" title="AI详解">AI详解</button>
+                                <button onmousedown="event.preventDefault()" onclick="ocrApplyTool('modern')" class="text-[11px] bg-white border border-slate-200 py-1.5 px-[10.5px] rounded hover:bg-indigo-50 hover:border-indigo-200 hover:text-indigo-600 shadow-sm transition-all font-medium" title="AI今译">AI今译</button>
+                                <button onmousedown="event.preventDefault()" onclick="ocrApplyTool('classic')" class="text-[11px] bg-white border border-slate-200 py-1.5 px-[10.5px] rounded hover:bg-indigo-50 hover:border-indigo-200 hover:text-indigo-600 shadow-sm transition-all font-medium" title="AI古译">AI古译</button>
+                                <button onmousedown="event.preventDefault()" onclick="ocrApplyTool('trans')" class="text-[11px] bg-white border border-slate-200 py-1.5 px-[10.5px] rounded hover:bg-indigo-50 hover:border-indigo-200 hover:text-indigo-600 shadow-sm transition-all font-medium" title="AI英译">AI英译</button>
+                                <button onmousedown="event.preventDefault()" onclick="ocrApplyTool('poem')" class="text-[11px] bg-white border border-slate-200 py-1.5 px-[10.5px] rounded hover:bg-indigo-50 hover:border-indigo-200 hover:text-indigo-600 shadow-sm transition-all font-medium" title="AI吟诗">AI吟诗</button>
+                                <button onmousedown="event.preventDefault()" onclick="ocrApplyTool('fu')" class="text-[11px] bg-white border border-slate-200 py-1.5 px-[10.5px] rounded hover:bg-indigo-50 hover:border-indigo-200 hover:text-indigo-600 shadow-sm transition-all font-medium" title="AI作赋">AI作赋</button>
+                                <button id="ocrUniversalAiBtn" onmousedown="if(event.button===0)event.preventDefault()" onclick="ocrRunUniversalAi()" oncontextmenu="openOcrUniversalAiConfig(event)" class="ocr-universal-ai-button text-[11px] border py-1.5 px-[10.5px] rounded shadow-sm transition-all font-medium" title="左键执行自定义AI功能；右键设置名称和提示词">万能AI</button>
+                            </div>
+
+                            <!-- 第二行: 转换与外部链接 -->
+                            <div id="ocrConvButtonRow" class="grid grid-cols-9 gap-[7px]">
+                                <button onmousedown="event.preventDefault()" onclick="ocrRunConversion('scToTc')" class="text-[11px] bg-white border border-slate-200 py-1.5 px-[10.5px] rounded hover:bg-slate-100 shadow-sm transition-all" title="简转繁">简转繁</button>
+                                <button onmousedown="event.preventDefault()" onclick="ocrRunConversion('tcToSc')" class="text-[11px] bg-white border border-slate-200 py-1.5 px-[10.5px] rounded hover:bg-slate-100 shadow-sm transition-all" title="繁转简">繁转简</button>
+                                <button onmousedown="event.preventDefault()" onclick="ocrRunConversion('oldToNew')" class="text-[11px] bg-white border border-slate-200 py-1.5 px-[10.5px] rounded hover:bg-slate-100 shadow-sm transition-all" title="旧转新">旧转新</button>
+                                <button onmousedown="event.preventDefault()" onclick="ocrRunConversion('varToStd')" class="text-[11px] bg-white border border-slate-200 py-1.5 px-[10.5px] rounded hover:bg-slate-100 shadow-sm transition-all" title="异转正">异转正</button>
+                                <button onmousedown="event.preventDefault()" onclick="ocrSearchExternal('guoxue')" class="text-[11px] bg-white border border-slate-200 py-1.5 px-[2px] rounded hover:bg-slate-100 shadow-sm transition-all whitespace-nowrap" title="国学大师">国学大师</button>
+                                <button onmousedown="event.preventDefault()" onclick="ocrSearchExternal('souyun')" class="text-[11px] bg-white border border-slate-200 py-1.5 px-[10.5px] rounded hover:bg-slate-100 shadow-sm transition-all" title="搜韵网">搜韵网</button>
+                                <button onmousedown="event.preventDefault()" onclick="ocrSearchExternal('shidian')" class="text-[11px] bg-white border border-slate-200 py-1.5 px-[2px] rounded hover:bg-slate-100 shadow-sm transition-all whitespace-nowrap" title="识典古籍">识典古籍</button>
+                                <button onmousedown="event.preventDefault()" onclick="ocrSearchExternal('dianjin')" class="text-[11px] bg-white border border-slate-200 py-1.5 px-[2px] rounded hover:bg-sky-50 hover:border-sky-200 hover:text-sky-600 shadow-sm transition-all font-medium whitespace-nowrap" title="典津古籍">典津古籍</button>
+                                <button onmousedown="event.preventDefault()" onclick="window.open('https://wxjs.gujimi.cn/','_blank')" class="text-[11px] bg-white border border-slate-200 py-1.5 px-[2px] rounded hover:bg-sky-50 hover:border-sky-200 hover:text-sky-600 shadow-sm transition-all font-medium whitespace-nowrap" title="米壳检索">米壳检索</button>
+                            </div>
+
+                            <!-- 第三行: OCR 外部服务直达链接 -->
+                            <div id="ocrOcrServiceRow" class="grid grid-cols-9 gap-[7px]">
+                                <button onmousedown="event.preventDefault()" onclick="window.open('https://aistudio.baidu.com/paddleocr','_blank')" class="text-[11px] bg-white border border-slate-200 py-1.5 px-[10.5px] rounded hover:bg-sky-50 hover:border-sky-200 hover:text-sky-600 shadow-sm transition-all font-medium" title="PaddleOCR 在线平台">Paddle</button>
+                                <button onmousedown="event.preventDefault()" onclick="window.open('https://mineru.net/OpenSourceTools/Extractor','_blank')" class="text-[11px] bg-white border border-slate-200 py-1.5 px-[10.5px] rounded hover:bg-sky-50 hover:border-sky-200 hover:text-sky-600 shadow-sm transition-all font-medium" title="MinerU 在线提取工具">MinerU</button>
+                                <button onmousedown="event.preventDefault()" onclick="window.open('https://aistudio.tencent.com/chat/HunyuanDefault?modelId=HY-OCR-1.0&mid=308&from=vision-zh','_blank')" class="text-[11px] bg-white border border-slate-200 py-1.5 px-1 rounded hover:bg-sky-50 hover:border-sky-200 hover:text-sky-600 shadow-sm transition-all font-medium" title="混元OCR 在线体验">混元<span style="font-size:9px">OCR</span></button>
+                                <button onmousedown="event.preventDefault()" onclick="window.open('https://www.kandianguji.com/ocr','_blank')" class="text-[11px] bg-white border border-slate-200 py-1.5 px-1 rounded hover:bg-sky-50 hover:border-sky-200 hover:text-sky-600 shadow-sm transition-all font-medium" title="看典古籍 OCR">看典<span style="font-size:9px">OCR</span></button>
+                                <button onmousedown="event.preventDefault()" onclick="window.open('https://ocr.ancientbooks.cn/singleindex','_blank')" class="text-[11px] bg-white border border-slate-200 py-1.5 px-1 rounded hover:bg-sky-50 hover:border-sky-200 hover:text-sky-600 shadow-sm transition-all font-medium" title="古联OCR">古联<span style="font-size:9px">OCR</span></button>
+                                <button onmousedown="event.preventDefault()" onclick="window.open('https://gj.cool/','_blank')" class="text-[11px] bg-white border border-slate-200 py-1.5 px-[10.5px] rounded hover:bg-sky-50 hover:border-sky-200 hover:text-sky-600 shadow-sm transition-all font-medium" title="古籍酷">古籍酷</button>
+                                <button onmousedown="event.preventDefault()" onclick="window.open('https://guji.rushi-ai.net/img_ocr','_blank')" class="text-[11px] bg-white border border-slate-200 py-1.5 px-[2px] rounded hover:bg-sky-50 hover:border-sky-200 hover:text-sky-600 shadow-sm transition-all font-medium whitespace-nowrap" title="如是古籍">如是古籍</button>
+                                <button onmousedown="event.preventDefault()" onclick="window.open('https://shufa.xiebq.com/','_blank')" class="text-[11px] bg-white border border-slate-200 py-1.5 px-[10.5px] rounded hover:bg-sky-50 hover:border-sky-200 hover:text-sky-600 shadow-sm transition-all font-medium" title="认字儿·书法识别">认字儿</button>
+                                <button onmousedown="event.preventDefault()" onclick="ocrSearchExternal('yiguan')" class="text-[11px] bg-white border border-slate-200 py-1.5 px-[2px] rounded hover:bg-slate-100 shadow-sm transition-all whitespace-nowrap" title="以观书法">以观书法</button>
+                            </div>
+                        </div>
+                        
+                        <!-- AI 助手大按钮 -->
+                        <button id="ocrAiAssistantBtn" onmousedown="event.preventDefault()" onclick="toggleAiChat()" class="h-full flex-shrink-0 bg-green-50 border border-green-200 text-green-700 rounded hover:bg-green-100 shadow-sm transition-all flex flex-col items-center justify-center gap-0.5 group px-2" style="min-width:48px;" title="打开AI助手">
+                            <i class="fas fa-comments text-base group-hover:scale-110 transition-transform"></i>
+                            <span class="text-[11px] font-bold">AI助手</span>
+                        </button>
+                    </div>
+                </div>
+                <!-- 折叠后的底部栏 -->
+                <div id="ocrToolbarCollapsed" class="hidden flex-none px-4 py-1 border-t bg-slate-50/50 text-center text-xs text-slate-500 cursor-pointer hover:bg-slate-100 transition-colors" onclick="toggleOcrToolbar()">
+                    <i class="fas fa-chevron-up mr-1"></i> 点击展开工具栏
+                </div>
+            </div>
+        </div>
+        <!-- 底部状态栏 -->
+        <div class="ocr-status-bar flex-none">
+            <span id="ocrCopyStatusBtn" onclick="copyOcrStatus()" title="复制状态信息" style="cursor:pointer;padding:0 6px;display:flex;align-items:center;font-size:12px;color:#94a3b8;transition:color 0.15s" onmouseenter="this.style.color='#3b82f6'" onmouseleave="this.style.color='#94a3b8'"><i class="fas fa-copy"></i></span>
+            <div class="ocr-footer-item" id="ocrStatusMsg">等待处理</div>
+            <div class="ocr-footer-item" id="ocrEngineInfo">引擎：未选</div>
+            <div class="ocr-footer-item" id="ocrTimeInfo">时间：0s</div>
+            <div class="ocr-footer-item" id="ocrEstimateInfo" style="color:#94a3b8;display:none;"></div>
+            <div class="ocr-footer-item" id="ocrProgressInfo">0%</div>
+            <div class="flex items-center gap-0.5 ml-1">
+                <div class="w-32 h-1.5 bg-slate-200 rounded-full overflow-hidden">
+                    <div id="ocrProgressBar" class="h-full bg-green-500" style="width: 0%"></div>
+                </div>
+                <button id="ocrCancelBtn" onclick="cancelOcrAiOperation()" class="hidden px-2 py-0.5 text-xs text-white bg-red-500 hover:bg-red-600 rounded shadow-sm transition-colors" title="点击取消当前AI操作">取消</button>
+            </div>
+            <div class="ocr-footer-item hidden" id="ocrPageInfo" style="font-weight:600;color:#3b82f6"></div>
+            <div class="ml-auto"></div>
+            <div class="flex items-center gap-0 flex-shrink-0" id="ocrModeSelector">
+                <span class="ocr-mode-option-h active" data-mode="mike" onclick="switchOcrMode('mike')">OCR</span>
+                <span class="ocr-mode-option-h" data-mode="ai_study" onclick="switchOcrMode('ai_study')">AI古文研读</span>
+            </div>
+            <button id="runtimeLogButton" type="button" onclick="openRuntimeLogModal()" title="查看启动、OCR、代理及浏览器错误日志">
+                <i class="fas fa-file-lines"></i><span>运行日志</span>
+            </button>
+            <button id="aboutBtn" type="button" title="查看软件信息、使用帮助与意见反馈">
+                <i class="fas fa-circle-info"></i><span>关于</span>
+            </button>
+        </div>
+
+        <!-- 自定义右键菜单 -->
+        <div id="ocrLeftContextMenu" class="ocr-context-menu hidden">
+            <div class="ocr-context-menu-item" onclick="startOcrProcess()"><i class="fas fa-eye"></i> OCR识别</div>
+            <div class="ocr-context-menu-item" onclick="startRegionOcr()"><i class="fas fa-crop-alt"></i> 矩形选区OCR</div>
+            <div class="ocr-context-menu-item" onclick="startPolygonRegionOcr()"><i class="fas fa-draw-polygon"></i> 异形选区OCR</div>
+            <div class="ocr-context-menu-item" onclick="cancelPolygonRegionOcr()"><i class="fas fa-times"></i> 取消异形选区</div>
+            <div class="ocr-context-menu-sep"></div>
+            <div class="ocr-context-menu-item" onclick="startMultiRegionOcr()"><i class="fas fa-object-group"></i> 多选区OCR</div>
+            <div class="ocr-context-menu-item" onclick="performMultiRegionOcr()" id="multiRegionOcrBtn" style="display:none"><i class="fas fa-play"></i> 识别选区</div>
+            <div class="ocr-context-menu-item" onclick="clearMultiRegions()"><i class="fas fa-trash-alt"></i> 清除所有选区</div>
+            <div class="ocr-context-menu-sep"></div>
+            <div class="ocr-context-menu-item" onclick="startSingleCharBoxOcr()"><i class="fas fa-font"></i> 单字框</div>
+            <div class="ocr-context-menu-item" onclick="clearSingleCharBoxes()"><i class="fas fa-trash-alt"></i> 清除单字框</div>
+            <div class="ocr-context-menu-sep"></div>
+            <div class="ocr-context-menu-item" onclick="startExcludeRegionOcr()"><i class="fas fa-ban"></i> 排除OCR区域</div>
+            <div class="ocr-context-menu-item" onclick="clearExcludeRegions()"><i class="fas fa-trash-alt"></i> 清除排除区域</div>
+            <div class="ocr-context-menu-sep"></div>
+            <div class="ocr-context-menu-item" onclick="cancelCenterlineMarks()"><i class="fas fa-times-circle"></i> 取消版心标记</div>
+            <div class="ocr-context-menu-sep"></div>
+            <div class="ocr-context-menu-item" onclick="ocrRotateClockwise()"><i class="fas fa-redo"></i> 顺时针旋转</div>
+            <div class="ocr-context-menu-item" onclick="ocrRotateCounterClockwise()"><i class="fas fa-undo"></i> 逆时针旋转</div>
+            <div class="ocr-context-menu-item" onclick="showOcrFineRotate()"><i class="fas fa-sliders-h"></i> 任意角度旋转</div>
+            <div class="ocr-context-menu-sep"></div>
+            <div class="ocr-context-menu-item" onclick="ocrShowLargeViewer()"><i class="fas fa-expand"></i> 放大显示</div>
+            <div class="ocr-context-menu-sep"></div>
+            <div id="ocrTextSelectionModeMenuItem" class="ocr-context-menu-item" onclick="toggleOcrTextSelectionMode()"><i class="fas fa-i-cursor"></i> 选择复制模式</div>
+            <div class="ocr-context-menu-item" onclick="ocrCopyResultText()"><i class="fas fa-copy"></i> 复制OCR文字</div>
+            <div class="ocr-context-menu-item" onclick="ocrSaveAsImage()"><i class="fas fa-image"></i> 保存为图片</div>
+        </div>
+        
+        <div id="ocrRightContextMenu" class="ocr-context-menu hidden">
+            <div class="ocr-context-menu-item" onclick="ocrTtsReadSelection(event)"><i class="fas fa-volume-up"></i> 朗读</div>
+            <div class="ocr-context-menu-sep"></div>
+            <div class="ocr-context-menu-item" onclick="ocrExplainSelection()"><i class="fas fa-feather-alt"></i> AI解释</div>
+            <div class="ocr-context-menu-item" onclick="ocrSearch('baidu')"><i class="fas fa-search"></i> 百度搜索</div>
+            <div class="ocr-context-menu-sep"></div>
+            <div class="ocr-context-menu-item" onclick="ocrSearch('baidudict')"><i class="fas fa-book"></i> 百度词典</div>
+            <div class="ocr-context-menu-item" onclick="ocrSearch('zdic')"><i class="fas fa-book-open"></i> 汉典</div>
+            <div class="ocr-context-menu-item" onclick="ocrSearch('guoxue')"><i class="fas fa-university"></i> 国学大师</div>
+            <div class="ocr-context-menu-sep"></div>
+            <div class="ocr-context-menu-item" onclick="ocrCutSelection()"><i class="fas fa-cut"></i> 剪切</div>
+            <div class="ocr-context-menu-item" onclick="ocrCopySelection()"><i class="fas fa-copy"></i> 复制</div>
+            <div class="ocr-context-menu-item" onclick="ocrPasteToEditor()"><i class="fas fa-paste"></i> 粘贴</div>
+            <div class="ocr-context-menu-sep"></div>
+        </div>
+        <div id="ocrAiExplainModal" class="ocr-classic-modal-mask hidden" onclick="if(event.target===this)closeOcrAiExplainModal()">
+            <div id="ocrAiExplainDialog" class="ocr-classic-modal" role="dialog" aria-modal="true" aria-labelledby="ocrAiExplainTitle">
+                <div class="ocr-classic-ornament">══ ◇ ══</div>
+                <div id="ocrAiExplainTitle" class="ocr-classic-title" onmousedown="startOcrClassicModalDrag(event)">AI解释</div>
+                <div id="ocrAiExplainBody" class="ocr-classic-body"></div>
+                <div class="ocr-classic-ornament">══ ◇ ══</div>
+                <button type="button" class="ocr-classic-close" onclick="closeOcrAiExplainModal()">确定</button>
+            </div>
+        </div>
+        <div id="ocrNotePopover" class="ocr-note-popover hidden" role="tooltip"></div>
+    </div>
+
+    <!-- OCR测评图像右键分栏菜单 -->
+    <div id="ocrEvalDividerContextMenu" class="ocr-context-menu hidden">
+        <div class="ocr-context-menu-item" onclick="startEvalDividerDrawing('horizontal')">
+            <i class="fas fa-grip-lines"></i> 水平分栏
+        </div>
+        <div class="ocr-context-menu-item" onclick="startEvalDividerDrawing('vertical')">
+            <i class="fas fa-grip-lines-vertical"></i> 竖直分栏
+        </div>
+        <div class="ocr-context-menu-sep"></div>
+        <div class="ocr-context-menu-item" onclick="startEvalReadingOrder()">
+            <i class="fas fa-sort-numeric-down"></i> 指定阅读顺序
+        </div>
+        <div class="ocr-context-menu-item" onclick="resetEvalReadingOrder()" style="color:#f59e0b;">
+            <i class="fas fa-undo-alt"></i> 重置阅读顺序
+        </div>
+        <div class="ocr-context-menu-sep"></div>
+        <div class="ocr-context-menu-item" onclick="clearEvalDividers()" style="color:#ef4444;">
+            <i class="fas fa-trash-alt"></i> 清除所有分栏
+        </div>
+    </div>
+
+<div id="toast">就绪</div>
+
+<!-- 大图显示浮窗 -->
+<div id="ocrLargeViewer" style="display:none;position:fixed;z-index:50000;background:white;border:1px solid #cbd5e1;border-radius:8px;box-shadow:0 8px 40px rgba(0,0,0,0.25);overflow:hidden;resize:both;min-width:300px;min-height:200px;width:50vw;height:100vh;top:0;left:0;">
+    <div style="position:absolute;right:0;bottom:0;width:20px;height:20px;cursor:nwse-resize;background:linear-gradient(135deg,transparent 50%,#94a3b8 50%,#94a3b8 55%,transparent 55%,transparent 65%,#94a3b8 65%,#94a3b8 70%,transparent 70%);z-index:1;"></div>
+    <div id="ocrLargeViewerTitle" style="cursor:move;display:flex;align-items:center;padding:6px 12px;background:#f8fafc;border-bottom:1px solid #e2e8f0;font-size:13px;font-weight:600;color:#1e293b;user-select:none;">
+        <div style="display:flex;align-items:center;gap:8px;overflow:hidden;flex:1;">
+            <i class="fas fa-expand" style="color:#6366f1;"></i>
+            <span style="font-size:13px;font-weight:600;white-space:nowrap;">大图显示</span>
+            <span id="ocrLargeViewerInfo" style="font-size:10px;color:#94a3b8;font-weight:400;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;margin-right:12px;transform:translateX(-1cm);">
+            <span style="font-size:11px;color:#94a3b8;font-weight:400;" id="ocrLargeViewerScale">100%</span>
+            <button onclick="ocrLargeViewerZoom(0.9)" title="缩小" class="ocr-large-viewer-btn" style="border:1px solid #cbd5e1;border-radius:4px;cursor:pointer;font-size:20px;padding:0 10px;display:flex;align-items:center;justify-content:center;line-height:1;height:28px;min-width:32px;">−</button>
+            <button onclick="ocrLargeViewerZoom(1.1)" title="放大" class="ocr-large-viewer-btn" style="border:1px solid #cbd5e1;border-radius:4px;cursor:pointer;font-size:20px;padding:0 10px;display:flex;align-items:center;justify-content:center;line-height:1;height:28px;min-width:32px;">+</button>
+        </div>
+        <button onclick="document.getElementById('ocrLargeViewer').style.display='none'" title="关闭" class="ocr-large-viewer-btn" style="border:none;cursor:pointer;font-size:13px;color:#dc2626;padding:4px 24px;border:1px solid #fecaca;border-radius:4px;white-space:nowrap;background:white;">关闭</button>
+    </div>
+    <div id="ocrLargeViewerBody" style="flex:1;overflow:hidden;display:block;padding:0;background:#f1f5f9;height:calc(100% - 36px);cursor:grab;position:relative;">
+        <img id="ocrLargeViewerImg" style="display:block;max-width:none;position:absolute;cursor:grab;">
+    </div>
+</div>
+
+    <!-- Business script moved to reader-core.js / reader-ocr.js / reader-tools.js. -->
+
+    <!-- 图片查看器 Modal -->
+    <div id="imageViewerModal">
+        <div class="viewer-close" onclick="closeImageViewer()"><i class="fas fa-times"></i></div>
+        <div id="imageViewerContent">
+            <img id="viewerImage" src="" alt="原图" onmousedown="startPan(event)">
+        </div>
+        <div class="viewer-controls">
+            <div class="viewer-btn" onclick="zoomImageViewer(0.2)" title="放大"><i class="fas fa-search-plus"></i></div>
+            <div class="viewer-btn" onclick="zoomImageViewer(-0.2)" title="缩小"><i class="fas fa-search-minus"></i></div>
+            <div class="viewer-btn" onclick="resetImageViewer()" title="重置"><i class="fas fa-undo"></i></div>
+            <div class="viewer-btn" onclick="saveImageLocal()" title="保存到本地"><i class="fas fa-download"></i></div>
+        </div>
+    </div>
+
+    <!-- Business script moved to reader-core.js / reader-ocr.js / reader-tools.js. -->
+
+
+<div id="aiChatWindow" class="flex-col" style="display: none;">
+        <!-- Resize Handles -->
+        <div class="resize-handle resize-handle-left" onmousedown="startResizeChat(event, 'left')"></div>
+        <div class="resize-handle resize-handle-right" onmousedown="startResizeChat(event, 'right')"></div>
+        <div class="resize-handle resize-handle-bottom" onmousedown="startResizeChat(event, 'bottom')"></div>
+        <div class="resize-handle resize-handle-bottom-left" onmousedown="startResizeChat(event, 'bottom-left')"></div>
+        <div class="resize-handle resize-handle-bottom-right" onmousedown="startResizeChat(event, 'bottom-right')"></div>
+
+        <div class="chat-header bg-indigo-600 text-white p-3 flex justify-between items-center select-none flex-shrink-0" onmousedown="startDragChat(event)">
+            <span class="font-bold flex items-center gap-2">
+                <div id="chatHeaderAvatar" class="w-6 h-6 rounded-full overflow-hidden bg-white flex items-center justify-center flex-shrink-0">
+                    <!-- 这里会动态填入软件头像 -->
+                    <i class="fas fa-robot text-indigo-600 text-xs"></i>
+                </div>
+                AI 助手 - <span id="aiNicknameDisplay" class="cursor-pointer rounded transition-colors" aria-label="点击可自定义修改" onmouseenter="showAiNicknameTooltip(this)" onmouseleave="hideAiNicknameTooltip()" onclick="editAiNickname()">米壳</span>
+            </span>
+            <div class="flex gap-2 items-center flex-shrink-0">
+                
+                <button onclick="minimizeAiChat(); event.stopPropagation();" class="chat-header-btn text-indigo-200 hover:text-white pointer-events-auto font-bold" title="最小化" style="font-size: 20px; line-height: 1;">-</button>
+                <button id="maximizeRestoreBtn" onclick="maximizeAiChat(); event.stopPropagation();" class="chat-header-btn text-indigo-200 hover:text-white pointer-events-auto" title="最大化/还原" style="font-size: 16px; line-height: 1;">□</button>
+                <button onclick="toggleAiChat(); event.stopPropagation();" class="chat-header-btn text-white hover:text-red-200 pointer-events-auto" title="关闭"><i class="fas fa-times text-sm"></i></button>
+            </div>
+        </div>
+        <div id="chatMessages" class="bg-slate-50 space-y-3 text-sm overflow-y-auto">
+        </div>
+        <div id="chatInputContainer" class="bg-white border-t border-slate-200 relative flex flex-col">
+            <div class="resize-handle-input-top" onmousedown="startResizeInput(event)"></div>
+            <div class="mb-2 flex items-center justify-between gap-2 flex-none flex-shrink-0">
+                <div class="relative flex-shrink-0" style="min-width: 3cm;"> <!-- 宽度随内容撑大 -->
+                    <div id="chatModelDisplay" class="w-fit min-w-full p-1 border border-slate-300 rounded text-sm bg-slate-50 cursor-pointer flex justify-between items-center gap-2 hover:border-indigo-500 transition-colors" onclick="toggleChatModelOptions()">
+                        <span id="currentChatModel" class="whitespace-nowrap">正在加载模型...</span>
+                        <i class="fas fa-chevron-down text-[10px] text-slate-400"></i>
+                    </div>
+                    <div id="chatModelOptions" class="hidden absolute bottom-full left-0 min-w-full w-max bg-white border border-slate-300 rounded-lg shadow-xl mb-2 z-[7000] max-h-[60vh] flex flex-col flex-wrap content-start overflow-x-auto overflow-y-hidden">
+                        <!-- 动态加载已配置的模型 -->
+                    </div>
+                    <input type="hidden" id="chatModelSelector" value="">
+                    <input type="hidden" id="chatModelName" value="">
+                </div>
+                <div class="flex gap-2">
+                    <button id="cancelMultiSelectBtn" class="ai-btn-yellow h-6 px-3 text-xs hidden" onclick="exitMultiSelectMode()" style="width: 1.5cm;">取消</button>
+                    <button id="exportChatTxtBtn" class="ai-btn-green h-6 px-3 text-xs" onclick="exportChatHistory()" style="width: 2cm;">导出TXT</button>
+                </div>
+            </div>
+            <div class="flex gap-2 relative flex-shrink-0" style="min-height: 70px;">
+                <div class="relative flex-grow h-full overflow-hidden border border-slate-300 rounded flex flex-row">
+                    <div id="chatImagePreviewContainer">
+                        <img id="chatImagePreview" src="" alt="preview">
+                        <div class="remove-preview-btn" onclick="clearChatImagePreview()" title="移除图片">×</div>
+                    </div>
+                    <textarea id="chatInput" class="w-full flex-grow p-2 pr-10 border-none outline-none text-sm resize-none block" placeholder="输入问题..." onkeypress="if(event.key==='Enter' && !event.shiftKey) { event.preventDefault(); sendChatMessage(); }"></textarea>
+                    <button id="optimizePromptBtn" onclick="optimizePrompt()" class="absolute bottom-1.5 right-1.5 text-blue-500 hover:text-blue-600 transition-all flex items-center justify-center w-6 h-6 z-10" title="优化输入内容">
+                        <i class="fas fa-wand-magic-sparkles text-xs"></i>
+                    </button>
+                </div>
+                <button onclick="sendChatMessage()" class="bg-indigo-600 text-white px-3 rounded hover:bg-indigo-700 flex-none flex items-center justify-center self-stretch" style="width: 44px;"><i class="fas fa-paper-plane"></i></button>
+            </div>
+        </div>
+    </div>
+<div id="aiNicknameTooltip" role="tooltip" style="display:none;position:fixed;z-index:50000;pointer-events:none;white-space:nowrap;padding:5px 8px;border:1px solid #4338ca;border-radius:5px;background:#312e81;color:#fff;box-shadow:0 3px 10px rgba(15,23,42,.22);font-size:11px;line-height:1.3;">点击可自定义修改</div>
+<div id="tocModal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,0.3);z-index:10001;align-items:center;justify-content:center" onclick="if(event.target===this)this.style.display='none'">
+  <div class="modal-c" style="max-width:420px;max-height:70vh;overflow-y:auto" onclick="event.stopPropagation()">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+      <h2 style="margin:0;font-size:16px;font-weight:700">PDF 目录 / 书签</h2>
+      <span onclick="document.getElementById('tocModal').style.display='none'" style="cursor:pointer;font-size:20px;color:#94a3b8">&times;</span>
+    </div>
+    <div id="tocList" class="text-sm space-y-0.5"></div>
+  </div>
+</div>
+<!-- Business script moved to reader-core.js / reader-ocr.js / reader-tools.js. -->
+
+<!-- Business script moved to reader-core.js / reader-ocr.js / reader-tools.js. -->
+
+<!-- Business script moved to reader-core.js / reader-ocr.js / reader-tools.js. -->
+
+<script src="../services/desktop_feedback.js?v=2"></script>
+</html>

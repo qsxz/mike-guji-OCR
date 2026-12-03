@@ -18,7 +18,7 @@ FEEDBACK_URL_ENV = "MIKE_OCR_FEEDBACK_URL"
 FEEDBACK_CONFIG_NAME = "feedback_endpoint.json"
 FEEDBACK_HISTORY_URL = "https://ocr.gujimi.cn/api/feedback/mine"
 FEEDBACK_HISTORY_URL_ENV = "MIKE_OCR_FEEDBACK_HISTORY_URL"
-MAIN_HTML = "米壳OCR古籍整理与测评系统.html"
+MAIN_HTML = "reader/米壳OCR古籍智能整理系统.html"
 _VERSION_PATTERN = re.compile(r'id="aboutVersion">(V[0-9]+(?:\.[0-9]+)*)<')
 _CAPABILITIES_CACHE: tuple[float, dict[str, Any]] | None = None
 
@@ -92,16 +92,16 @@ def feedback_history_url() -> str:
 
 
 def _main_html_candidates() -> list[Path]:
-    candidates = [Path(__file__).resolve().parent / MAIN_HTML]
+    candidates = [Path(__file__).resolve().parents[1] / MAIN_HTML]
     configured = os.environ.get("MIKE_OCR_APP_ROOT", "").strip()
     if configured:
         root = Path(os.path.expandvars(configured)).expanduser()
-        candidates.extend((root / "single_ocr" / MAIN_HTML, root / MAIN_HTML))
+        candidates.extend((root / "guji_ocr" / MAIN_HTML, root / MAIN_HTML))
     meipass = getattr(sys, "_MEIPASS", "")
     if meipass:
-        candidates.extend((Path(meipass) / "single_ocr" / MAIN_HTML, Path(meipass) / MAIN_HTML))
+        candidates.extend((Path(meipass) / "guji_ocr" / MAIN_HTML, Path(meipass) / MAIN_HTML))
     executable_dir = Path(sys.executable).resolve().parent
-    candidates.extend((executable_dir / "single_ocr" / MAIN_HTML, executable_dir / MAIN_HTML))
+    candidates.extend((executable_dir / "guji_ocr" / MAIN_HTML, executable_dir / MAIN_HTML))
     return candidates
 
 
@@ -154,8 +154,23 @@ def read_local_auth_identity(port: int = 6790) -> dict[str, Any]:
             verify=True,
         )
         data = response.json()
-        return data if isinstance(data, dict) and data.get("logged_in") is True else {}
+        if isinstance(data, dict) and data.get("logged_in") is True:
+            return data
     except (requests.RequestException, ValueError, TypeError):
+        pass
+    try:
+        from batch_ocr.paddleocr_ui import cloud_auth
+        session = cloud_auth._active_session()
+        if not isinstance(session, dict) or not session.get("sid"):
+            return {}
+        email = str(session.get("email") or "").strip()
+        return {
+            "logged_in": True,
+            "email": email,
+            "uid": "",
+            "user": {"email": email} if email else {},
+        }
+    except Exception:
         return {}
 
 
@@ -237,7 +252,7 @@ def feedback_meta(
     identity: dict[str, Any] | None = None,
     saved_meta: dict[str, Any] | None = None,
 ) -> dict[str, str]:
-    if module not in {"single_ocr", "batch"}:
+    if module not in {"guji_ocr", "single_ocr", "batch"}:
         raise ValueError("反馈入口标识无效")
     saved_meta = saved_meta if isinstance(saved_meta, dict) else {}
     capabilities = read_runtime_capabilities()

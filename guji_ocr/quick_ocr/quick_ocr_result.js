@@ -64,7 +64,7 @@
       $('resultEngine').title = data.engineName || '';
       $('elapsed').textContent = data.pending ? '识别中…' : '耗时：' + data.elapsed + '秒';
       message(data.pending ? '正在OCR中…' : (data.warning || '文字已自动复制'), !!data.warning);
-      if(['theme-dark','theme-scholar'].includes(data.theme))document.body.classList.add(data.theme);
+      if(['theme-dark','theme-scholar','theme-print'].includes(data.theme))document.body.classList.add(data.theme);
       $('viewScreenshot').disabled = !data.hasScreenshot;
       $('screenshotPane').hidden = true; $('viewScreenshot').textContent = '查看截图';
       image.removeAttribute('src');

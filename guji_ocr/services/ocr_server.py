@@ -1,6 +1,6 @@
 """
 PaddleOCR 本地后端服务 — 直连 API + CORS 代理
-Run: python single_ocr/ocr_server.py
+Run: python guji_ocr/services/ocr_server.py
 Listens on http://localhost:8082
 
 支持两种模式：
@@ -29,7 +29,7 @@ import uuid
 from urllib.parse import parse_qs, unquote, urlsplit
 from pathlib import Path
 
-_SINGLE_OCR_DIR = Path(__file__).resolve().parent
+_SINGLE_OCR_DIR = Path(__file__).resolve().parents[1]
 _PROJECT_ROOT = _SINGLE_OCR_DIR.parent
 _BATCH_OCR_DIR = _PROJECT_ROOT / 'batch_ocr'
 
@@ -77,7 +77,7 @@ _RUNTIME_LOG_SESSION = None
 _RUNTIME_LOG_START_OFFSETS = None
 _MIKE_APP_DOWNLOAD_HISTORY_LOCK = threading.RLock()
 
-# Direct execution exposes ``single_ocr`` but not its parent package root.
+# Direct execution exposes ``guji_ocr`` but not its parent package root.
 # Add the application root so ``batch_ocr.*`` imports work in source,
 # installed and PyInstaller layouts.
 if _PROJECT_ROOT.is_dir() and str(_PROJECT_ROOT) not in sys.path:
@@ -364,7 +364,7 @@ def _build_runtime_log_text(client_log='', log_start_offsets=None, log_end_offse
     if log_start_offsets is None:
         log_start_offsets = _RUNTIME_LOG_START_OFFSETS or {}
     sections = [
-        '米壳OCR古籍整理与测评系统 运行日志',
+        '米壳OCR古籍智能整理系统 运行日志',
         f'生成时间：{generated}',
         f'软件目录：{project_root}',
         f'运行模式：{"EXE打包版" if getattr(sys, "frozen", False) else "源码版"}',
@@ -1124,7 +1124,7 @@ class OCRServer(http.server.BaseHTTPRequestHandler):
                     f"\n{'=' * 16} 运行于 {session.get('startedAt', '未知时间')} {'=' * 16}",
                     str(session.get('text') or ''),
                 ])
-            text = f'米壳OCR古籍整理与测评系统 {day} 运行日志\n' + '\n'.join(sections).strip() + '\n'
+            text = f'米壳OCR古籍智能整理系统 {day} 运行日志\n' + '\n'.join(sections).strip() + '\n'
             self._send_json(200, {
                 'date': day, 'count': len(sessions), 'text': text,
                 'hasErrors': any(bool(s.get('hasErrors')) for s in sessions),
@@ -1685,7 +1685,7 @@ class OCRServer(http.server.BaseHTTPRequestHandler):
                 decoded_at = time.perf_counter()
                 _trace(request_id, 'Base64解码完成', request_started, image_bytes=len(raw), duration=f'{decoded_at - decode_started:.3f}s')
                 from batch_ocr.runtime_coordination import interactive_local_ocr
-                from single_ocr.ppocr_worker_pool import (
+                from guji_ocr.services.ppocr_worker_pool import (
                     PPOCRWorkerCancelled,
                     PPOCRWorkerRemoteError,
                     PPOCRWorkerTimeout,
@@ -1871,7 +1871,7 @@ class OCRServer(http.server.BaseHTTPRequestHandler):
                 response_finished = time.perf_counter()
                 _trace(request_id, '响应写回完成', request_started, write=f'{response_finished - response_started:.3f}s', total=f'{response_finished - request_started:.3f}s')
                 return
-            if model in ('PaddleOCR-VL-1.6', 'PP-StructureV3', 'PP-OCRv6'):
+            if model in ('PaddleOCR-VL-1.8', 'PaddleOCR-VL-1.6', 'PP-StructureV3', 'PP-OCRv6'):
                 result = self._ocr_v2(base64_str, token, model)
             else:
                 url = PADDLE_V1_URLS.get(model, list(PADDLE_V1_URLS.values())[0])
@@ -2371,7 +2371,7 @@ def _kill_old_process_on_port(port):
             cmd = ''
         cmd_lower = cmd.lower()
         base_lower = os.path.dirname(os.path.abspath(__file__)).lower()
-        markers = [base_lower, 'ocr_server.py', 'mike_ocr_launcher', '米壳ocr古籍整理与测评系统']
+        markers = [base_lower, 'services/ocr_server.py', 'mike_ocr_launcher', '米壳ocr古籍整理与测评系统']
         return bool(cmd_lower and any(m.lower() in cmd_lower for m in markers))
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
@@ -2423,7 +2423,7 @@ class ThreadingOCRServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
 
 def _start_isolated_local_ocr_workers():
     """Warm Fast plus the default Accurate-affine Medium worker."""
-    from single_ocr.ppocr_worker_pool import get_ppocr_worker_pool
+    from guji_ocr.services.ppocr_worker_pool import get_ppocr_worker_pool
 
     print(
         '[PP-OCRv6] Background warmup: Fast worker + one profile-affine Medium worker '
@@ -2464,7 +2464,7 @@ def _start_local_ocr_warmup_thread():
 
 if __name__ == '__main__':
     multiprocessing.freeze_support()
-    from single_ocr.ppocr_worker_pool import shutdown_ppocr_worker_pool
+    from guji_ocr.services.ppocr_worker_pool import shutdown_ppocr_worker_pool
 
     _kill_old_process_on_port(PORT)
     begin_runtime_log_session()

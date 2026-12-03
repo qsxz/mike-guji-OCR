@@ -21,7 +21,7 @@ except ImportError:
     from remote_proxy import MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, RemoteProxyError, open_upstream_request
 
 PORT = int(os.environ.get('MIKE_OCR_HTTP_PORT', '18080'))
-STATIC_ROOT = Path(__file__).resolve().parent
+STATIC_ROOT = Path(__file__).resolve().parents[1]
 
 _EXTERNAL_DOCUMENT_EXTENSIONS = {'.pdf', '.jpg', '.jpeg', '.png', '.bmp', '.tif', '.tiff', '.webp'}
 _EXTERNAL_DOCUMENT_LOCK = threading.RLock()
@@ -61,10 +61,10 @@ def _stop_services_if_no_reader_pages():
         if _READER_SESSIONS:
             return
 
-    manager = Path(__file__).resolve().with_name('service_manager.py')
+    manager = Path(__file__).resolve().parents[1] / 'service_manager.py'
     command = [sys.executable, str(manager), 'stop', '--quiet']
     options = {
-        'cwd': str(Path(__file__).resolve().parent.parent),
+        'cwd': str(Path(__file__).resolve().parents[2]),
         'stdin': subprocess.DEVNULL,
         'stdout': subprocess.DEVNULL,
         'stderr': subprocess.DEVNULL,
@@ -379,10 +379,10 @@ class NoCacheHandler(http.server.SimpleHTTPRequestHandler):
                 except ImportError:
                     from desktop_feedback import feedback_meta, read_local_auth_identity
                 identity = read_local_auth_identity(int(os.environ.get('MIKE_UI_PORT', '6790')))
-                self._send_json(200, feedback_meta('single_ocr', identity=identity))
+                self._send_json(200, feedback_meta('guji_ocr', identity=identity))
             except Exception as exc:
                 print(f'[意见反馈] 元数据生成失败：{type(exc).__name__}: {exc}', flush=True)
-                self._send_json(200, feedback_meta('single_ocr'))
+                self._send_json(200, feedback_meta('guji_ocr'))
             return
         if route == '/api/remote-proxy':
             self._handle_remote_proxy()
@@ -467,7 +467,7 @@ class NoCacheHandler(http.server.SimpleHTTPRequestHandler):
                     from desktop_feedback import read_local_auth_identity, submit_feedback
                 result, status = submit_feedback(
                     payload,
-                    module='single_ocr',
+                    module='guji_ocr',
                     identity=read_local_auth_identity(int(os.environ.get('MIKE_UI_PORT', '6790'))),
                 )
                 self._send_json(status, result)

@@ -12,7 +12,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit, urlunsplit
 
-MAIN_HTML = "米壳OCR古籍整理与测评系统.html"
+MAIN_HTML = "reader/米壳OCR古籍智能整理系统.html"
 try:
     HTTP_PORT = int(os.environ.get("MIKE_OCR_HTTP_PORT", "18080"))
 except (TypeError, ValueError):

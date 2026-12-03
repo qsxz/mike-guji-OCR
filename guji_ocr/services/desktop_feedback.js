@@ -200,7 +200,8 @@
   }
 
   function mergeRemoteHistory(payload) {
-    var rows = payload && Array.isArray(payload.rows) ? payload.rows : [];
+    var rows = payload && Array.isArray(payload.rows) ? payload.rows :
+      (payload && Array.isArray(payload.feedback) ? payload.feedback : []);
     if (!rows.length) return;
     var queue = readQueue();
     rows.forEach(function (remote) {
@@ -217,8 +218,12 @@
       item.remoteId = remoteId == null ? item.remoteId : remoteId;
       item.status = '已提交';
       if (remote.ts || remote.created_at) item.ts = String(remote.ts || remote.created_at);
-      if (remote.reply) item.reply = String(remote.reply);
-      if (remote.replied_at) item.replied_at = String(remote.replied_at);
+      var replyValue = remote.reply != null ? remote.reply :
+        (remote.reply_text != null ? remote.reply_text :
+          (remote.admin_reply != null ? remote.admin_reply : remote.response));
+      if (replyValue != null && String(replyValue).trim()) item.reply = String(replyValue);
+      var repliedAt = remote.replied_at || remote.repliedAt || remote.reply_at || remote.reply_time;
+      if (repliedAt) item.replied_at = String(repliedAt);
     });
     writeQueue(queue);
   }
@@ -259,6 +264,9 @@
   window.sendDesktopFeedback = sendFeedback;
   window.loadDesktopFeedbackHistory = function () { renderHistory(); syncRemoteHistory(); };
   window.refreshDesktopFeedbackHistory = syncRemoteHistory;
+  window.addEventListener('mike-cloud-auth-state', function () {
+    setTimeout(syncRemoteHistory, 0);
+  });
   document.addEventListener('input', function (event) {
     if (event.target && (event.target.id === 'aboutFeedbackMessage' || event.target.id === 'desktopFeedbackMessage')) updateCount();
   });
@@ -266,8 +274,9 @@
     updateCount();
     renderHistory();
     setTimeout(syncRemoteHistory, 100);
-    setInterval(syncRemoteHistory, 60000);
+    setInterval(syncRemoteHistory, 30000);
   });
+  window.addEventListener('focus', function () { syncRemoteHistory(); });
   updateCount();
   renderHistory();
 })();

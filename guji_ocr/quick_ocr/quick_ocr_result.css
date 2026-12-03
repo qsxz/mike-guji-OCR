@@ -11,3 +11,16 @@ footer{display:flex;align-items:center;gap:10px;flex:0 0 auto;padding:7px 12px;b
 @media(max-width:620px){.footer-hint{display:none}#elapsed{font-size:11px}}
 
 #resultEngine{max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex-shrink:1}#resultEngine:empty{display:none}
+
+/* 铅印主题：Windows 系统软件风格 */
+body.theme-print button,body.theme-print select{border-radius:2px !important;background:#ffffff !important;color:#323130 !important;border-color:#e1e1e1 !important;font-family:"Segoe UI","Microsoft YaHei",system-ui,sans-serif !important}
+body.theme-print button:hover{background:#eaf3fb !important;color:#0f6cbd !important;border-color:#0f6cbd !important}
+body.theme-print button:focus-visible,body.theme-print select:focus-visible{outline:2px solid #0f6cbd !important;outline-offset:1px}
+body.theme-print #imageViewport{background:#ffffff !important}
+body.theme-print #pin.active{background:#eaf3fb !important;border-color:#0f6cbd !important;color:#0f6cbd !important}
+body.theme-print #message.warning{color:#b45309 !important}
+body.theme-print #context{border-radius:2px !important;background:#ffffff !important;border-color:#e1e1e1 !important;box-shadow:0 2px 8px rgba(0,0,0,.12) !important}
+body.theme-print #context button{border-radius:0 !important;color:#323130 !important}
+body.theme-print #context button:hover{background:#eaf3fb !important;color:#0f6cbd !important}
+body.theme-print{--bg:#ffffff;--fg:#323130;--border:#e1e1e1;--button:#ffffff;--muted:#616161;--hover:#eaf3fb}
+body.theme-print #editor .quick-ocr-interlinear-note{color:#1e5aa8}

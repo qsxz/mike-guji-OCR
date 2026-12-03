@@ -46,17 +46,17 @@ def _configure_paddle_graph_compatibility() -> None:
 def _runtime_root() -> Path:
     if getattr(sys, "frozen", False):
         return Path(sys._MEIPASS).resolve()
-    return Path(__file__).resolve().parent
+    return Path(__file__).resolve().parents[1]
 
 
 def main() -> int:
     multiprocessing.freeze_support()
     _configure_paddle_graph_compatibility()
     root = _runtime_root()
-    for candidate in (root, root / "single_ocr", root / "batch_ocr"):
+    for candidate in (root, root / "guji_ocr", root / "batch_ocr"):
         if candidate.is_dir() and str(candidate) not in sys.path:
             sys.path.insert(0, str(candidate))
-    server = root / "single_ocr" / "ocr_server.py"
+    server = root / "guji_ocr" / "services" / "ocr_server.py"
     if not server.is_file():
         raise FileNotFoundError(f"External OCR server is missing: {server}")
     runpy.run_path(str(server), run_name="__main__")

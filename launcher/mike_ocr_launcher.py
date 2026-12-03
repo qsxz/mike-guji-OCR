@@ -122,7 +122,7 @@ def _capture_runtime_log_run_offsets():
     elif getattr(sys, 'frozen', False):
         project_root = Path(sys.executable).resolve().parent
     else:
-        project_root = Path(__file__).resolve().parent
+        project_root = Path(__file__).resolve().parents[1]
     external_log = os.environ.get('MIKE_OCR_EXTERNAL_RUNTIME_LOG', '').strip()
     if not external_log:
         external_log = str(Path(tempfile.gettempdir()) / 'mike_ocr_external_runtime.log')
@@ -146,8 +146,8 @@ def _capture_runtime_log_run_offsets():
     os.environ['MIKE_OCR_RUN_STARTED_AT'] = time.strftime('%Y-%m-%dT%H:%M:%S', time.localtime())
 MINIMAL_MODE = os.environ.get('MIKE_OCR_MINIMAL', '').strip() == '1'
 NO_LOCAL_OCR = os.environ.get('MIKE_OCR_NO_LOCAL', '').strip() == '1'
-SINGLE_DIR_NAME = 'single_ocr'
-MAIN_HTML = '米壳OCR古籍整理与测评系统.html'
+SINGLE_DIR_NAME = 'guji_ocr'
+MAIN_HTML = 'reader/米壳OCR古籍智能整理系统.html'
 LOG_FILE = os.path.join(tempfile.gettempdir(), 'mike_ocr.log')
 RUNTIME_STDIO_FILE = os.path.join(tempfile.gettempdir(), 'mike_ocr_runtime.log')
 _RUNTIME_STDIO = None
@@ -476,6 +476,12 @@ def configure_frozen_paddle_graph_compatibility():
         log(f'[MODEL] Paddle {version or "unknown"}: using native model cache')
 
 
+def _source_base_dir():
+    """Frozen builds use _MEIPASS; source runs live one level below the project root."""
+    if getattr(sys, 'frozen', False):
+        return sys._MEIPASS
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
 def add_runtime_paths(base):
     """Expose project, single OCR, PLO packages and optional local virtualenvs."""
     single_dir = os.path.join(base, SINGLE_DIR_NAME)
@@ -577,7 +583,7 @@ def kill_port(port):
         base_file = sys.executable if getattr(sys, 'frozen', False) else __file__
         base = os.path.dirname(os.path.abspath(base_file)).lower()
         markers = [
-            base, 'mike_ocr_launcher', 'single_ocr', 'ocr_server.py', 'batch_ocr',
+            base, 'mike_ocr_launcher', 'guji_ocr', 'ocr_server.py', 'batch_ocr',
             'plocr_server.py', '米壳ocr古籍整理与测评系统'
         ]
         return bool(cmd and any(m.lower() in cmd for m in markers))
@@ -605,7 +611,7 @@ def kill_port(port):
 
 def start_http_server(on_bound=None):
     try:
-        base = sys._MEIPASS if getattr(sys, 'frozen', False) else os.path.dirname(os.path.abspath(__file__))
+        base = _source_base_dir()
         single_dir = os.path.join(base, SINGLE_DIR_NAME)
         log(f'[HTTP] root: {single_dir}')
 
@@ -634,20 +640,31 @@ def start_http_server(on_bound=None):
             def do_GET(self):
                 route = urlsplit(self.path).path
 
+                if route == '/api/feedback/mine':
+                    try:
+                        from guji_ocr.services.desktop_feedback import fetch_feedback_history, read_local_auth_identity
+                        identity = read_local_auth_identity(PORT_UI)
+                        result, status = fetch_feedback_history(identity=identity)
+                        self._send_json(status, result)
+                    except Exception as exc:
+                        log(f'[FEEDBACK] history unavailable: {type(exc).__name__}: {exc}')
+                        self._send_json(200, {'ok': True, 'rows': [], 'available': False})
+                    return
+
                 if route == '/api/feedback/meta':
                     try:
-                        from single_ocr.desktop_feedback import feedback_meta, read_local_auth_identity
+                        from guji_ocr.services.desktop_feedback import feedback_meta, read_local_auth_identity
                         identity = read_local_auth_identity(PORT_UI)
-                        self._send_json(200, feedback_meta('single_ocr', identity=identity))
+                        self._send_json(200, feedback_meta('guji_ocr', identity=identity))
                     except Exception as exc:
                         log(f'[FEEDBACK] metadata unavailable: {type(exc).__name__}: {exc}')
-                        self._send_json(200, feedback_meta('single_ocr'))
+                        self._send_json(200, feedback_meta('guji_ocr'))
                     return
 
                 # 18080 静态服务只负责阅读器入口；登录表单由 6790 Flask 网关承载。
                 if route == '/login':
                     try:
-                        from single_ocr.cloud_auth_webview import login_page_url
+                        from guji_ocr.services.cloud_auth_webview import login_page_url
                         location = login_page_url(urlsplit(self.path).query)
                     except Exception:
                         location = f'http://127.0.0.1:{PORT_UI}/login'
@@ -658,7 +675,7 @@ def start_http_server(on_bound=None):
                 if route == '/' + quote(MAIN_HTML):
                     reader_url = f'http://127.0.0.1:{PORT_HTTP}{self.path}'
                     try:
-                        from single_ocr.cloud_auth_webview import select_reader_entry_url
+                        from guji_ocr.services.cloud_auth_webview import select_reader_entry_url
                         selected_url = select_reader_entry_url(reader_url)
                     except Exception as exc:
                         log(f'[AUTH] 18080 入口检查异常，继续打开阅读器：{type(exc).__name__}')
@@ -732,10 +749,10 @@ def start_http_server(on_bound=None):
                         if length <= 0 or length > 65536:
                             raise ValueError('反馈请求大小无效')
                         payload = json.loads(self.rfile.read(length).decode('utf-8'))
-                        from single_ocr.desktop_feedback import read_local_auth_identity, submit_feedback
+                        from guji_ocr.services.desktop_feedback import read_local_auth_identity, submit_feedback
                         result, status = submit_feedback(
                             payload,
-                            module='single_ocr',
+                            module='guji_ocr',
                             identity=read_local_auth_identity(PORT_UI),
                         )
                         self._send_json(status, result)
@@ -880,9 +897,9 @@ def start_http_server(on_bound=None):
 
 def start_ocr():
     try:
-        base = sys._MEIPASS if getattr(sys, 'frozen', False) else os.path.dirname(os.path.abspath(__file__))
+        base = _source_base_dir()
         add_runtime_paths(base)
-        from single_ocr import ocr_server as ocr
+        from guji_ocr.services import ocr_server as ocr
 
         ocr.begin_runtime_log_session()
         server_cls = getattr(ocr, 'ThreadingOCRServer', socketserver.TCPServer)
@@ -1389,7 +1406,7 @@ def run_local_runtime_self_test():
     """Validate the packaged Paddle runtime against an external model directory."""
     try:
         log('[SELFTEST] begin')
-        base = sys._MEIPASS if getattr(sys, 'frozen', False) else os.path.dirname(os.path.abspath(__file__))
+        base = _source_base_dir()
         add_runtime_paths(base)
         configure_frozen_paddle_graph_compatibility()
         configure_packaged_model_root(base)
@@ -1478,15 +1495,15 @@ if __name__ == '__main__':
     log('=== START ===')
 
     # 启动前自检
-    base = sys._MEIPASS if getattr(sys, 'frozen', False) else os.path.dirname(os.path.abspath(__file__))
+    base = _source_base_dir()
     add_runtime_paths(base)
     configure_frozen_paddle_graph_compatibility()
     configure_packaged_model_root(base)
     checks = []
     # 检查单项 OCR 主程序
-    checks.append(('single_ocr目录', os.path.isdir(os.path.join(base, SINGLE_DIR_NAME))))
+    checks.append(('guji_ocr目录', os.path.isdir(os.path.join(base, SINGLE_DIR_NAME))))
     checks.append(('主HTML', os.path.isfile(os.path.join(base, SINGLE_DIR_NAME, MAIN_HTML))))
-    checks.append(('单项OCR后端', os.path.isfile(os.path.join(base, SINGLE_DIR_NAME, 'ocr_server.py'))))
+    checks.append(('单项OCR后端', os.path.isfile(os.path.join(base, SINGLE_DIR_NAME, 'services', 'ocr_server.py'))))
     if not MINIMAL_MODE:
         # 检查 PLO 后端
         checks.append(('PLO后端', os.path.isfile(os.path.join(base, 'batch_ocr', 'worker', 'server.py'))))
@@ -1511,7 +1528,7 @@ if __name__ == '__main__':
         # 弹窗提示
         try:
             import ctypes
-            ctypes.windll.user32.MessageBoxW(0, f'启动失败，缺少关键文件/依赖:\n{chr(10).join(failed)}', '米壳OCR', 0x10)
+            ctypes.windll.user32.MessageBoxW(0, f'启动失败，缺少关键文件/依赖:\n{chr(10).join(failed)}', '米壳OCR古籍智能整理系统', 0x10)
         except: pass
         os._exit(1)
     log(f'[CHECK] 所有 {len(checks)} 项检查通过')
@@ -1544,7 +1561,7 @@ if __name__ == '__main__':
         log('[FATAL] ' + message.replace(chr(10), ' | '))
         try:
             import ctypes
-            ctypes.windll.user32.MessageBoxW(0, message, '米壳OCR启动失败', 0x10)
+            ctypes.windll.user32.MessageBoxW(0, message, '米壳OCR古籍智能整理系统启动失败', 0x10)
         except Exception:
             pass
         os._exit(2)
@@ -1575,7 +1592,7 @@ if __name__ == '__main__':
         log('[FATAL] ' + message.replace(chr(10), ' | '))
         try:
             import ctypes
-            ctypes.windll.user32.MessageBoxW(0, message, '米壳OCR启动失败', 0x10)
+            ctypes.windll.user32.MessageBoxW(0, message, '米壳OCR古籍智能整理系统启动失败', 0x10)
         except Exception:
             pass
         os._exit(2)

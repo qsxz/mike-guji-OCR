@@ -30,10 +30,14 @@ import urllib.request
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from pathlib import Path
 
+# Source runs live in launcher/, so put the project root on sys.path first.
+_PROJECT_ROOT = str(Path(__file__).resolve().parents[1])
+if _PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, _PROJECT_ROOT)
+
 import mike_ocr_launcher as base_launcher
-from single_ocr.windows_speech import WindowsSpeechApi
-from single_ocr import quick_ocr
-from single_ocr.startup_statistics import reporter as startup_reporter
+from guji_ocr.services.windows_speech import WindowsSpeechApi
+from guji_ocr.quick_ocr import quick_ocr
 
 
 PORT_HTTP = base_launcher.PORT_HTTP
@@ -56,7 +60,7 @@ def _application_root() -> Path:
         return Path(configured).expanduser().resolve()
     if getattr(sys, "frozen", False):
         return Path(sys.executable).resolve().parent
-    return Path(__file__).resolve().parent
+    return Path(__file__).resolve().parents[1]
 
 
 def _requested_documents(argv: list[str]) -> list[str]:
@@ -333,7 +337,7 @@ def _request_reader_window(url: str, paths: list[str] | None = None, timeout: fl
 def _show_reader_notice(message: str) -> None:
     try:
         import ctypes
-        ctypes.windll.user32.MessageBoxW(0, message, "米壳 OCR 智能阅读器", 0x40)
+        ctypes.windll.user32.MessageBoxW(0, message, "米壳OCR古籍智能整理系统", 0x40)
     except Exception:
         base_launcher.log(f"[WINDOW] {message}")
 
@@ -590,6 +594,10 @@ def _start_external_runtime() -> bool:
         RUNTIME_PROCESS = subprocess.Popen(
             [str(executable)], env=env, **_hidden_popen_kwargs(runtime_root)
         )
+        # A detected sidecar enables local OCR even when the parent environment
+        # still carries an online-only flag from an older launch script.
+        os.environ["MIKE_OCR_NO_LOCAL"] = "0"
+        base_launcher.NO_LOCAL_OCR = False
         atexit.register(_stop_runtime)
         base_launcher.log(
             f"[OCR-RUNTIME] started pid={RUNTIME_PROCESS.pid} exe={executable} "
@@ -997,7 +1005,8 @@ def _open_reader_window(url: str, on_loaded=None, host_mutex=None) -> None:
         local_app_data = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
         storage_path = Path(local_app_data) / "MikeOCR" / "WebView2"
         storage_path.mkdir(parents=True, exist_ok=True)
-        icon_path = _application_root() / "mike_logo.ico"
+        icon_dir = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
+        icon_path = icon_dir / "mike_logo.ico"
         icon = str(icon_path) if icon_path.is_file() else None
 
         def new_speech_api():
@@ -1197,7 +1206,6 @@ def _open_reader_window(url: str, on_loaded=None, host_mutex=None) -> None:
 
         def publish_coordinator_state(*args):
             nonlocal coordinator_state
-            startup_reporter().start()
             state_path = _reader_host_state_path()
             coordinator_state = {
                 "pid": os.getpid(),
@@ -1474,7 +1482,7 @@ def main() -> int:
                 "阅读器独立窗口无法启动。请确认 Microsoft Edge WebView2 Runtime 已安装；"
                 "还需要 .NET Framework 4.8 或更新版本。\n\n"
                 f"详细信息：{exc}",
-                "米壳 OCR 智能阅读器",
+                "米壳OCR古籍智能整理系统",
                 0x10,
             )
         except Exception:

@@ -47,3 +47,11 @@ ocr_history/
 *_ocr.*
 *.bak
 *.bak.*
+
+# Public Quick OCR runtime files
+!guji_ocr/quick_ocr/quick_ocr.py
+!guji_ocr/quick_ocr/quick_ocr.js
+!guji_ocr/quick_ocr/quick_ocr.css
+
+# Public desktop startup script
+!start_mike_ocr.cmd
