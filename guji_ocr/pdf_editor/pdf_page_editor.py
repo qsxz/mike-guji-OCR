@@ -1,4 +1,4 @@
-"""V7.7 PDF page transactions. Originals are never opened for writing.
+"""V7.8 PDF page transactions. Originals are never opened for writing.
 
 All edits preserve PDF page content (including OCR text); previews alone rasterize.
 """

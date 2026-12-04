@@ -3356,14 +3356,14 @@
 ;
 
         function setTheme(theme) {
-            if (theme !== 'light' && theme !== 'dark' && theme !== 'scholar' && theme !== 'print') theme = 'print';
+            if (theme !== 'light' && theme !== 'dark' && theme !== 'scholar' && theme !== 'print' && theme !== 'qingjian') theme = 'qingjian';
             currentTheme = theme;
             // 应用到主面板
             var panel = document.getElementById('ocrToolPanel');
-            panel.classList.remove('theme-light', 'theme-dark', 'theme-scholar', 'theme-print');
+            panel.classList.remove('theme-light', 'theme-dark', 'theme-scholar', 'theme-print', 'theme-qingjian');
             panel.classList.add('theme-' + theme);
             // 应用到 body（覆盖模态框和 AI 聊天窗口）
-            document.body.classList.remove('theme-light', 'theme-dark', 'theme-scholar', 'theme-print');
+            document.body.classList.remove('theme-light', 'theme-dark', 'theme-scholar', 'theme-print', 'theme-qingjian');
             document.body.classList.add('theme-' + theme);
             // 保存偏好
             sSet('ocrTheme', theme);
@@ -3372,9 +3372,11 @@
             if (theme === 'dark') activeBg = '#334155';
             else if (theme === 'scholar') activeBg = '#d4c5a0';
             else if (theme === 'print') activeBg = '#dbe9f7';
+            else if (theme === 'qingjian') activeBg = '#e8edf6';
             document.querySelectorAll('#themeDropdown [data-theme]').forEach(function(el) {
                 var isActive = el.getAttribute('data-theme') === theme;
                 el.classList.toggle('font-bold', isActive);
+                el.classList.toggle('theme-option-active', isActive);
                 if (isActive) el.style.background = activeBg;
                 else el.style.background = '';
             });
@@ -3415,6 +3417,7 @@
                 dark: { bg: '#1e293b', hoverBg: '#0f172a', border: '#475569', color: '#94a3b8', tbarBg: '#334155', tbarHover: '#475569', tbarColor: '#94a3b8' },
                 scholar: { bg: '#faf0dc', hoverBg: '#e8d5a8', border: '#c4a97d', color: '#6d4c41', tbarBg: '#c4a97d', tbarHover: '#b8a07a', tbarColor: '#5d4037' },
                 print: { bg: '#ffffff', hoverBg: '#e5e5e5', border: '#d1d1d1', color: '#616161', tbarBg: '#ffffff', tbarHover: '#eaf3fb', tbarColor: '#323130' },
+                qingjian: { bg: '#fdfcf8', hoverBg: '#eaf0f9', border: '#e5e2da', color: '#1b2430', tbarBg: '#fdfcf8', tbarHover: '#eaf0f9', tbarColor: '#0f3b86' },
             };
             var c = colors[theme] || colors.light;
 
@@ -5164,11 +5167,16 @@
             if (ocrProvider) {
                 // 自定义模型独立保存，其他按版本或服务商保存
                 const isCustomVersion = (ocrVersion === '✏️ 自定义模型...');
+                // VL1.6 / VL1.8 共用同一份鉴权配置，避免分散 key 存到空/旧 Token 后 401。
+                const paddleCfgKey = (typeof paddleConfigKeyFor === 'function')
+                    ? paddleConfigKeyFor(ocrVersion) : `paddle_${ocrVersion}`;
                 const configKey = isCustomVersion
                     ? `${ocrProvider}_✏️ 自定义模型...`
-                    : (ocrProvider === 'baidu' || ocrProvider === 'paddle')
-                        ? `${ocrProvider}_${ocrVersion}`
-                        : ocrProvider;
+                    : (ocrProvider === 'paddle')
+                        ? paddleCfgKey
+                        : (ocrProvider === 'baidu')
+                            ? `${ocrProvider}_${ocrVersion}`
+                            : ocrProvider;
 
                 const savedVersion = (ocrVersion === '✏️ 自定义模型...')
                     ? (document.getElementById('ocrCustomModel')?.value || 'custom')
@@ -5473,7 +5481,16 @@
 ;
 
 
+        // 百度 access_token 有效期约 30 天，按密钥缓存，避免每页/每次识别都重新换取。
+        // 批量识别时这一项原本每页固定消耗约 200ms。
+        var _baiduAccessTokenCache = Object.create(null);
         async function getBaiduAccessToken(apiKey, secretKey) {
+            var cacheKey = String(apiKey || '').trim() + '\u0000' + String(secretKey || '').trim();
+            var cached = _baiduAccessTokenCache[cacheKey];
+            var nowMs = Date.now();
+            if (cached && cached.token && cached.expiresAt > nowMs + 5 * 60 * 1000) {
+                return cached.token;
+            }
             const tokenQuery = new URLSearchParams({
                 grant_type: 'client_credentials',
                 client_id: String(apiKey || '').trim(),
@@ -5494,7 +5511,15 @@
                     throw new Error(`服务器返回了非 JSON 格式内容: ${rawText.substring(0, 100)}...`);
                 }
                 
-                if (data.access_token) return data.access_token;
+                if (data.access_token) {
+                    // 百度返回 expires_in（秒），缺省按 30 天；提前 5 分钟过期避免边界失效。
+                    var ttlMs = (Number(data.expires_in) > 0 ? Number(data.expires_in) : 30 * 24 * 3600) * 1000;
+                    _baiduAccessTokenCache[cacheKey] = {
+                        token: data.access_token,
+                        expiresAt: Date.now() + ttlMs
+                    };
+                    return data.access_token;
+                }
                 throw new Error(data.error_description || data.error_msg || '获取 Token 失败');
             } catch (e) {
                 console.error('[百度OCR] 获取 Access Token 失败:', e);
@@ -5629,11 +5654,45 @@
 ;
 
 
+        const MIKE_JIAZHU_SUPPORT_MESSAGE = '目前夹注后处理仅支持：PP-OCRv6、百度高精度含位置版、看典v2';
+
+        // 夹注后处理只支持三套几何纠序算法各自对应的引擎；
+        // 引擎从当前 OCR 选择（config_ocr.ocr）读取，主界面与快捷 OCR 共用同一判据。
+        function isInterlinearPostprocessModelSupported(selection) {
+            var sel = selection;
+            if (!sel) {
+                try { sel = (JSON.parse(sGet('config_ocr') || '{}').ocr || {}); } catch (_) { sel = {}; }
+            }
+            var provider = String(sel.provider || (sel.pCfg && sel.pCfg.provider) || '').toLowerCase();
+            var version = String(sel.version || sel.model || (sel.pCfg && (sel.pCfg.version || sel.pCfg.model)) || '').trim();
+            if (provider === 'paddle') return /^PP-OCRv6(?:\s*\(本地\))?$/i.test(version);
+            if (provider === 'baidu') return version === '高精度含位置版' || /accurate.*location|baidu_location/i.test(version);
+            if (provider === 'kandian') return version.toLowerCase() === 'v2';
+            return false;
+        }
+;
+
+
         function getInterlinearPostprocessOptions() {
             var saved = {};
             try { saved = JSON.parse(sGet('mikeOcrInterlinearPostprocessOptions') || '{}') || {}; } catch (_) {}
+            // 一次性自愈：历史遗留配置里的 enablePostprocess:false 会让 PP-OCRv6 /
+            // 百度高精度 / 看典V2 三套夹注算法在入口直接静默返回，夹注整体失效。
+            // 首次升级时恢复为开启，之后完全尊重用户在菜单里的手动设置。
+            try {
+                if (!sGet('mikeOcrInterlinearPostprocessMigrated') && saved.enablePostprocess === false) {
+                    saved.enablePostprocess = true;
+                    sSet('mikeOcrInterlinearPostprocessOptions', JSON.stringify(saved));
+                    sSet('mikeOcrInterlinearPostprocessMigrated', '1');
+                }
+            } catch (_) {}
+            var supported = isInterlinearPostprocessModelSupported();
+            if (!supported && saved.enablePostprocess !== false) {
+                saved.enablePostprocess = false;
+                try { sSet('mikeOcrInterlinearPostprocessOptions', JSON.stringify(saved)); } catch (_) {}
+            }
             return {
-                enablePostprocess: saved.enablePostprocess !== false,
+                enablePostprocess: supported && saved.enablePostprocess !== false,
                 mergeWithinColumn: saved.mergeWithinColumn !== false,
                 addBrackets: saved.addBrackets !== false,
                 markBrown: saved.markBrown !== false
@@ -5718,14 +5777,25 @@
 
         function syncInterlinearPostprocessMenu() {
             var options = getInterlinearPostprocessOptions();
+            var supported = isInterlinearPostprocessModelSupported();
             var controls = {
                 mergeWithinColumn: 'ocrInterlinearMergeWithinColumn',
                 addBrackets: 'ocrInterlinearAddBrackets',
                 markBrown: 'ocrInterlinearMarkBrown'
             };
             var enabledControl = document.getElementById('ocrInterlinearPostprocessEnabled');
-            var enabled = !!options.enablePostprocess;
-            if (enabledControl) enabledControl.checked = enabled;
+            var enabled = supported && !!options.enablePostprocess;
+            if (enabledControl) {
+                enabledControl.checked = enabled;
+                enabledControl.setAttribute('aria-disabled', supported ? 'false' : 'true');
+                if (enabledControl.parentElement) {
+                    enabledControl.parentElement.classList.toggle('opacity-50', !supported);
+                    enabledControl.parentElement.classList.toggle('cursor-not-allowed', !supported);
+                    enabledControl.parentElement.title = supported
+                        ? '启用夹注识别后的处理；关闭后其余选项暂不可勾选'
+                        : MIKE_JIAZHU_SUPPORT_MESSAGE;
+                }
+            }
             Object.keys(controls).forEach(function(key) {
                 var control = document.getElementById(controls[key]);
                 if (control) {
@@ -5741,6 +5811,11 @@
         function setInterlinearPostprocessOption(name, value) {
             var allowed = ['enablePostprocess', 'mergeWithinColumn', 'addBrackets', 'markBrown'];
             if (allowed.indexOf(name) < 0) return;
+            if (name === 'enablePostprocess' && value === true && !isInterlinearPostprocessModelSupported()) {
+                if (typeof showToast === 'function') showToast(MIKE_JIAZHU_SUPPORT_MESSAGE, 'warning');
+                syncInterlinearPostprocessMenu();
+                return;
+            }
             var options = getInterlinearPostprocessOptions();
             if (name !== 'enablePostprocess' && !options.enablePostprocess) return;
             options[name] = !!value;
@@ -6412,8 +6487,29 @@
             // 防止 cfg.ocr 为陈旧对象导致鉴权失败（401）
             if (options.ocrConfig && ocrProv2 === 'paddle' && cfg.ocrConfigs) {
                 var ocVer = options.ocrConfig.version || options.ocrConfig.model || '';
-                var ocKey = 'paddle_' + ocVer;
+                // VL1.6 / VL1.8 共用鉴权配置，按统一 key 读取，避免命中过期/为空的 Token 而 401。
+                var ocKey = (typeof paddleConfigKeyFor === 'function')
+                    ? paddleConfigKeyFor(ocVer) : ('paddle_' + ocVer);
                 var fresh = cfg.ocrConfigs[ocKey];
+                // VL 系列共用同一份 Token：若目标版本 key 没有 Token（例如 Token
+                // 只保存在 VL1.6 下，切到 VL1.8 后从未单独保存），回退到 VL1.6 或
+                // 任意一个有 key 的 paddle_ 配置，避免用陈旧空 Token 触发 401。
+                // 与设置面板加载时的 anyPaddle 回退保持一致。
+                if ((!fresh || !fresh.key)
+                    && (typeof isPaddleVlFamilyModel === 'function' ? isPaddleVlFamilyModel(ocVer)
+                        : String(ocVer || '').indexOf('PaddleOCR-VL') === 0)) {
+                    var vlFallback = cfg.ocrConfigs['paddle_PaddleOCR-VL-1.6'];
+                    if (!vlFallback || !vlFallback.key) {
+                        var anyPaddleKey = Object.keys(cfg.ocrConfigs).find(function (k) {
+                            return k.indexOf('paddle_') === 0 && cfg.ocrConfigs[k] && cfg.ocrConfigs[k].key;
+                        });
+                        if (anyPaddleKey) vlFallback = cfg.ocrConfigs[anyPaddleKey];
+                    }
+                    if (vlFallback && vlFallback.key) {
+                        console.warn('[callAI] ' + ocKey + ' 无 Token，回退到同系列已有 Token:', vlFallback.key.slice(0, 8) + '...');
+                        fresh = vlFallback;
+                    }
+                }
                 if (fresh && fresh.key) {
                     if (!options.ocrConfig.key || options.ocrConfig.key !== fresh.key) {
                         console.warn('[callAI] OCR token 与 ocrConfigs 不一致，已自动同步为最新值:', fresh.key.slice(0,8) + '...');
@@ -6431,7 +6527,7 @@
                     var ocrModel2 = (options.ocrConfig && (options.ocrConfig.version || options.ocrConfig.model)) || cfg.model;
                     console.log('[callAI] 路由到 callPaddleOcr, key长度=' + (ocrKey2 || '').length + ' model=' + ocrModel2);
                     var ocrRes = await callPaddleOcr(imageData, ocrKey2, ocrUrl2, ocrModel2, options.ocrConfig);
-                    var isPaddleVlModel2 = String(ocrModel2 || '') === 'PaddleOCR-VL-1.8' || String(ocrModel2 || '') === 'PaddleOCR-VL-1.6';
+                    var isPaddleVlModel2 = String(ocrModel2 || '').indexOf('PaddleOCR-VL') === 0;
                     if (isOcrTask && isPaddleVlModel2
                         && !(options.ocrConfig && options.ocrConfig.skipInterlinearTextPostprocess)) {
                         if (options.ocrConfig && options.ocrConfig.centerlinePageNumber
@@ -10820,7 +10916,7 @@
         
         function updateSoftwareName(val) {
             val = val.trim() || '米壳';
-                document.getElementById('ocrMainTitle').textContent = val + 'OCR古籍智能整理系统 V7.7';
+                document.getElementById('ocrMainTitle').textContent = val + 'OCR古籍智能整理系统 V7.8';
             localStorage.setItem('v22_softwareName', val);
             resizeSoftwareNameInput(document.getElementById('softwareNameInput'));
         }
@@ -10851,7 +10947,7 @@
             var input = document.getElementById('softwareNameInput');
             if (input) { input.value = saved; resizeSoftwareNameInput(input); }
             var title = document.getElementById('ocrMainTitle');
-            if (title && title.textContent.indexOf('米壳') === 0) title.textContent = saved + 'OCR古籍智能整理系统 V7.7';
+            if (title && title.textContent.indexOf('米壳') === 0) title.textContent = saved + 'OCR古籍智能整理系统 V7.8';
         }
 ;
 
@@ -15687,9 +15783,19 @@ function _runtimeClientLogText() {
 }
 ;
 
+function _runtimeClientInfoText() {
+    return (window.__mikeClientRuntimeInfoLogs || []).join('\n');
+}
+;
+
 function _runtimeCombinedText(serverText) {
     var client = _runtimeClientLogText();
-    return String(serverText || '') + (client ? '\n====================== 浏览器端错误 ======================\n' + client + '\n' : '');
+    var info = _runtimeClientInfoText();
+    var combined = String(serverText || '');
+    if (client) combined += '\n====================== 浏览器端错误 ======================\n' + client + '\n';
+    // 诊断信息单独成段，不进"浏览器端错误"，也不被下面的错误分析标红。
+    if (info) combined += '\n====================== 浏览器端诊断信息 ======================\n' + info + '\n';
+    return combined;
 }
 ;
 
@@ -15697,15 +15803,21 @@ function _runtimeAnalyzeLogText(text) {
     var lines = String(text || '').split(/\r?\n/);
     var flags = new Array(lines.length).fill(false);
     var directError = /(?:traceback|exception|\berror\b|\bfail(?:ed|ure)?\b|\bHTTP\s+[45]\d\d\b|错误|失败|异常|不可用|超时|拒绝|中断)/i;
+    // 诊断信息段落整体跳过，不标红、不计入待复制的错误文本。
+    var inInfoSection = false;
     for (var i = 0; i < lines.length; i++) {
         var line = lines[i];
-        if (/^=+.*浏览器端错误.*=+$/.test(line)) {
-            for (var b = i + 1; b < lines.length && !/^=+/.test(lines[b]); b++) {
-                if (lines[b].trim()) flags[b] = true;
+        if (/^=+/.test(line)) {
+            inInfoSection = /浏览器端诊断信息/.test(line);
+            if (/^=+.*浏览器端错误.*=+$/.test(line)) {
+                for (var b = i + 1; b < lines.length && !/^=+/.test(lines[b]); b++) {
+                    if (lines[b].trim()) flags[b] = true;
+                }
             }
             continue;
         }
-        if (/^=+/.test(line) || !directError.test(line)) continue;
+        if (inInfoSection) continue;
+        if (!directError.test(line)) continue;
         flags[i] = true;
         // Traceback/exception details usually continue on indented lines. Keep the
         // whole short block red and copyable, but stop before the next normal record.
@@ -15874,7 +15986,7 @@ async function refreshRuntimeLogs() {
         }
         fetch('http://127.0.0.1:8082/api/runtime-logs/session-snapshot', {
             method:'POST', headers:{'Content-Type':'application/json'},
-            body:JSON.stringify({clientLog:_runtimeClientLogText()})
+            body:JSON.stringify({clientLog:_runtimeClientLogText(), clientInfoLog:_runtimeClientInfoText()})
         }).catch(function(){});
         loadRuntimeLogHistory(true);
     } catch (error) {
@@ -15897,7 +16009,7 @@ function _formatRuntimeLogTime(value) {
 function _renderRuntimeLogNavigation() {
     var current = document.getElementById('runtimeLogCurrentNav');
     var previous = document.getElementById('runtimeLogPreviousNav');
-    var dateList = document.getElementById('runtimeLogDateList');
+    var sessionList = document.getElementById('runtimeLogDateList');
     if (current) current.classList.toggle('selected', _runtimeLogSelectedType === 'current');
     if (previous) {
         previous.classList.toggle('selected', _runtimeLogSelectedType === 'previous');
@@ -15905,42 +16017,42 @@ function _renderRuntimeLogNavigation() {
         var previousLabel = previous.querySelector('.runtime-log-nav-main');
         if (previousLabel) previousLabel.textContent = _runtimeLogHistory.previous ? ('前一次运行 · ' + _formatRuntimeLogTime(_runtimeLogHistory.previous.startedAt)) : '前一次运行（暂无）';
     }
-    if (!dateList) return;
-    dateList.textContent = '';
-    (_runtimeLogHistory.days || []).forEach(function(item) {
+    if (!sessionList) return;
+    sessionList.textContent = '';
+    var sessions = _runtimeLogHistory.sessions || [];
+    sessions.forEach(function(item) {
         var row = document.createElement('div');
         row.style.display = 'flex';
         row.style.alignItems = 'center';
         var button = document.createElement('button');
-        button.className = 'runtime-log-nav-item' + (_runtimeLogSelectedType === 'day' && _runtimeLogSelectedDate === item.date ? ' selected' : '');
+        button.className = 'runtime-log-nav-item' + (_runtimeLogSelectedType === 'session' && _runtimeLogSelectedId === item.id ? ' selected' : '');
         button.style.cssText = 'flex:1;width:auto;min-width:0;';
-        button.innerHTML = '<i class="fas fa-calendar-day"></i>';
+        button.innerHTML = '<i class="fas fa-clock"></i>';
         var label = document.createElement('span');
         label.className = 'runtime-log-nav-main';
-        label.textContent = item.date;
+        label.textContent = _formatRuntimeLogTime(item.startedAt);
+        button.appendChild(label);
         var count = document.createElement('span');
         count.className = 'runtime-log-nav-count';
-        count.textContent = String(item.count || 0);
-        button.appendChild(label);
+        count.textContent = item.errorCount ? ('错 ' + item.errorCount) : '';
         button.appendChild(count);
-        button.onclick = function() { selectRuntimeLog('day', item.date); };
+        button.onclick = function() { selectRuntimeLog('session', item.id); };
         var remove = document.createElement('button');
         remove.className = 'runtime-log-delete-day';
-        remove.title = '删除 ' + item.date + ' 的日志';
+        remove.title = '删除这次运行日志';
         remove.innerHTML = '<i class="fas fa-trash-can"></i>';
-        remove.onclick = function(event) { event.stopPropagation(); deleteRuntimeLogDay(item.date); };
+        remove.onclick = function(event) { event.stopPropagation(); deleteRuntimeLogSession(item.id); };
         row.appendChild(button);
         row.appendChild(remove);
-        dateList.appendChild(row);
+        sessionList.appendChild(row);
     });
-    if (!_runtimeLogHistory.days || !_runtimeLogHistory.days.length) {
+    if (!sessions.length) {
         var empty = document.createElement('div');
         empty.style.cssText = 'padding:7px 9px;color:#94a3b8;font-size:11px;';
-        empty.textContent = '暂无历史记录';
-        dateList.appendChild(empty);
+        empty.textContent = '暂无历史运行记录';
+        sessionList.appendChild(empty);
     }
-}
-;
+};
 
 async function loadRuntimeLogHistory(silent) {
     try {
@@ -15972,19 +16084,23 @@ async function selectRuntimeLog(type, value) {
         _renderRuntimeLogNavigation();
         return refreshRuntimeLogs();
     }
-    var target = type === 'previous' ? _runtimeLogHistory.previous : null;
-    if (type === 'previous' && !target) return;
+    var target = null;
+    if (type === 'previous') target = _runtimeLogHistory.previous;
+    if (type === 'session') target = (_runtimeLogHistory.sessions || []).find(function(item) { return item.id === value; });
+    if ((type === 'previous' || type === 'session') && !target) return;
     _runtimeLogSelectedType = type;
-    _runtimeLogSelectedId = type === 'previous' ? target.id : '';
+    _runtimeLogSelectedId = (type === 'previous' || type === 'session') ? target.id : '';
     _runtimeLogSelectedDate = type === 'day' ? String(value || '') : '';
     _renderRuntimeLogNavigation();
     var title = document.getElementById('runtimeLogViewTitle');
     var content = document.getElementById('runtimeLogContent');
     var summary = document.getElementById('runtimeLogSourceSummary');
-    var endpoint = type === 'previous'
+    var endpoint = (type === 'previous' || type === 'session')
         ? 'history/session?id=' + encodeURIComponent(target.id)
         : 'history/day?date=' + encodeURIComponent(_runtimeLogSelectedDate);
-    if (title) title.textContent = type === 'previous' ? ('前一次运行 · ' + _formatRuntimeLogTime(target.startedAt)) : (_runtimeLogSelectedDate + ' · 当日运行日志');
+    if (title) title.textContent = (type === 'previous' || type === 'session')
+        ? ('历史运行 · ' + _formatRuntimeLogTime(target.startedAt))
+        : (_runtimeLogSelectedDate + ' · 当日运行日志');
     if (content) content.textContent = '正在读取历史日志……';
     try {
         var response = await fetch('http://127.0.0.1:8082/api/runtime-logs/' + endpoint, {cache:'no-store'});
@@ -15999,6 +16115,26 @@ async function selectRuntimeLog(type, value) {
         _renderRuntimeLogText('历史日志读取失败：\n' + (error && (error.message || error) || error));
         _setRuntimeLogErrorStatus(true, 1);
     }
+}
+;
+
+async function deleteRuntimeLogSession(sessionId) {
+    if (!confirm('确定删除这次运行日志吗？此操作无法撤销。')) return;
+    try {
+        var response = await fetch('http://127.0.0.1:8082/api/runtime-logs/history/session?id=' + encodeURIComponent(sessionId), {method:'DELETE'});
+        var data = await response.json();
+        if (!response.ok || data.error) throw new Error(data.error || ('HTTP ' + response.status));
+        if (_runtimeLogSelectedType === 'session' && _runtimeLogSelectedId === sessionId) {
+            _runtimeLogSelectionRequest++;
+            _runtimeLogSelectedType = 'current';
+            _runtimeLogSelectedId = '';
+            _runtimeLogSelectedDate = '';
+        }
+        await loadRuntimeLogHistory(true);
+        _renderRuntimeLogNavigation();
+        if (_runtimeLogSelectedType === 'current') await refreshRuntimeLogs();
+        showToast('已删除这次运行日志', 'success');
+    } catch (error) { showToast('删除运行日志失败：' + (error.message || error), 'error'); }
 }
 ;
 

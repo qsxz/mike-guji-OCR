@@ -64,9 +64,9 @@
       $('resultEngine').title = data.engineName || '';
       $('elapsed').textContent = data.pending ? '识别中…' : '耗时：' + data.elapsed + '秒';
       message(data.pending ? '正在OCR中…' : (data.warning || '文字已自动复制'), !!data.warning);
-      if(['theme-dark','theme-scholar','theme-print'].includes(data.theme))document.body.classList.add(data.theme);
+      if(['theme-dark','theme-scholar','theme-print','theme-qingjian'].includes(data.theme))document.body.classList.add(data.theme);
       $('viewScreenshot').disabled = !data.hasScreenshot;
-      $('screenshotPane').hidden = true; $('viewScreenshot').textContent = '查看截图';
+      $('screenshotPane').hidden = true; $('viewScreenshot').textContent = '图文对照';
       image.removeAttribute('src');
       if (!data.pending) { editor.focus(); focused = true; }
     }
@@ -89,7 +89,7 @@
     action(loadResult);
     $('viewScreenshot').onclick = () => action(async () => {
       const pane=$('screenshotPane'), show=pane.hidden;
-      pane.hidden=!show;$('viewScreenshot').textContent=show?'隐藏截图':'查看截图';$('viewScreenshot').setAttribute('aria-expanded',String(show));
+      pane.hidden=!show;$('viewScreenshot').textContent=show?'隐藏对照':'图文对照';$('viewScreenshot').setAttribute('aria-expanded',String(show));
       if(show && !image.getAttribute('src')){const source=await api.result_screenshot();if(!source)throw new Error('本次结果没有可查看的截图');image.src=source;}
       else if(show) fitImage();
     });

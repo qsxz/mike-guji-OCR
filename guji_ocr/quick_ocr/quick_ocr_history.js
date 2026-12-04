@@ -99,16 +99,18 @@
       filtered.forEach(item => {
         const card = create('article', undefined, list);
         card.className = 'quick-ocr-history-card';
-        const meta = create('div', undefined, card);
+        const main = create('div', undefined, card);
+        main.className = 'quick-ocr-history-main';
+        const meta = create('div', undefined, main);
         meta.className = 'quick-ocr-history-meta';
         create('strong', dateText(item.createdAt) + ' ' + item.createdAt.slice(11, 19), meta);
         create('span', (item.engineName || '未记录引擎') + ' · ' + item.elapsed + '秒 · ' + item.length + '字', meta);
-        const preview = create('p', item.textPreview || '', card);
+        const preview = create('p', item.textPreview || '', main);
         preview.className = 'quick-ocr-history-preview';
+        const status = create('span', '', main);
+        status.className = 'quick-ocr-history-card-status';
         const actions = create('div', undefined, card);
         actions.className = 'quick-ocr-history-card-actions';
-        const status = create('span', '', actions);
-        status.className = 'quick-ocr-history-card-status';
         const detail = actionButton(actions, '查看全文', async () => {
           if (typeof serviceApi.quick_history_item !== 'function') {
             throw new Error('当前版本不支持查看历史记录全文，请重启软件后重试');
@@ -133,7 +135,7 @@
           status.textContent = '查看失败：' + error;
           status.classList.add('error');
         });
-        actionButton(actions, '导出', async () => {
+        actionButton(actions, '导出文本', async () => {
           const path = await serviceApi.quick_history_export(item.id, format.value);
           if (path) notify('记录已导出', 'success');
         });

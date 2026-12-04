@@ -1,4 +1,55 @@
 /* Reader OCR, PDF, layout and coordinate function declarations. Shared state is initialized by reader-core.js. */
+        // 夹注纠序诊断：把算法判据结果同步写入运行日志，便于定位“未夹注”原因。
+        function __mikeJiazhuDiag(label, detail) {
+            try {
+                var text = '[夹注诊断] ' + String(label || '') + (detail ? ' ' + JSON.stringify(detail) : '');
+                if (window.__mikeRecordRuntimeInfo) window.__mikeRecordRuntimeInfo(text);
+            } catch (_) {}
+        }
+
+        // PaddleOCR-VL-1.6 / 1.8 统一使用 Spotting 任务，直接返回文本行四点坐标。
+        // 不再保留 -Spotting 别名：这两个模型本身即以行级坐标输出。
+        function isPaddleVlFamilyModel(version) {
+            var v = String(version || '');
+            return v.indexOf('PaddleOCR-VL') === 0;
+        }
+
+        function isPaddleVlSpottingModel(version) {
+            var v = String(version || '');
+            return v === 'PaddleOCR-VL-1.6' || v === 'PaddleOCR-VL-1.8';
+        }
+
+        function paddleV2RequestModel(version) {
+            return String(version || '');
+        }
+
+        // VL 家族（VL1.6 / VL1.8）共用同一份鉴权配置。
+        // 用户使用同一个 PaddleOCR Token；若按版本名分散存 key，某个版本 key 里
+        // 残留旧/空 Token（例如切版本时在设置面板保存过另一份），就只有该版本 401。
+        // 因此所有 VL 家族成员固定落到 VL1.6 的 key，读写两端统一到同一份 Token。
+        // 注意：version/model 由界面选择经 cfg.ocr 传入，不依赖配置对象里的 version，
+        // 所以共用 key 不会影响实际提交给 API 的模型名。
+        function paddleConfigKeyFor(version) {
+            var v = String(version || '');
+            if (isPaddleVlFamilyModel(v)) return 'paddle_PaddleOCR-VL-1.6';
+            return 'paddle_' + paddleV2RequestModel(v);
+        }
+
+        function paddleV2OptionalPayloadFor(version) {
+            var payload = {
+                useDocOrientationClassify: false,
+                useDocUnwarping: false,
+                useChartRecognition: false
+            };
+            if (isPaddleVlSpottingModel(version)) {
+                // promptLabel 仅在 useLayoutDetection=false 时生效；此时 markdown 为空，
+                // 文本改由 spotting_res.rec_texts 组装。
+                payload.useLayoutDetection = false;
+                payload.promptLabel = 'spotting';
+                payload.temperature = 0;
+            }
+            return payload;
+        }
 
 
         function getLastOcrEngineSelection() {
@@ -625,7 +676,7 @@
         function getOcrEstimatedSeconds() {
             var engineEl = document.getElementById('ocrEngineInfo');
             var engineText = engineEl ? (engineEl.textContent || '') : '';
-            var displayedEstimate = engineText.match(/【预计\s*(\d+(?:\.\d+)?)(?:\s*[~～-]\s*(\d+(?:\.\d+)?))?s】/);
+            var displayedEstimate = engineText.match(/【预计\s*(\d+(?:\.\d+)?)(?:\s*[~～∼-]\s*(\d+(?:\.\d+)?))?s】/);
             if (displayedEstimate) {
                 var estimateMin = Number(displayedEstimate[1]) || OCR_DEFAULT_EXPECTED_SECONDS;
                 var estimateMax = displayedEstimate[2] ? Number(displayedEstimate[2]) : estimateMin;
@@ -1210,7 +1261,8 @@
         function formatOcrExpectedRange(range) {
             var min = Math.round(Number(range && range[0]) || 0);
             var max = Math.round(Number(range && range[1]) || min);
-            return min === max ? min + 's' : min + '~' + max + 's';
+            // 使用全角波浪号 ～：宋体下垂直居中，ASCII ~ 会明显偏上。
+            return min === max ? min + 's' : min + '～' + max + 's';
         }
 ;
 
@@ -1263,8 +1315,8 @@
             }
             if (provider === 'paddle') {
                 var paddleRemarks = {
-                    'PaddleOCR-VL-1.8': '刻本抄本稿本',
-                    'PaddleOCR-VL-1.6': '刻本抄本稿本',
+                    'PaddleOCR-VL-1.8': '刻本抄本稿本，双层PDF',
+                    'PaddleOCR-VL-1.6': '刻本抄本稿本，双层PDF',
                     'PP-OCRv6': '刻本抄本，双层PDF'
                 };
                 return paddleRemarks[version] || '';
@@ -1455,6 +1507,15 @@
                 if (ao || bo) {
                     if (ao && bo) return ao - bo;
                     return ao ? -1 : 1;
+                }
+                // 百度四个内置引擎：高精度含位置 → 高精度 → 标准含位置 → 标准。
+                // 包年/自定义等版本不在表内，自然排在四个之后。
+                var baiduOnlineOrder = { '高精度含位置版': 1, '高精度版': 2, '标准含位置版': 3, '标准版': 4 };
+                var bao = a.provider === 'baidu' ? (baiduOnlineOrder[a.version] || 0) : 0;
+                var bbo = b.provider === 'baidu' ? (baiduOnlineOrder[b.version] || 0) : 0;
+                if (bao || bbo) {
+                    if (bao && bbo) return bao - bbo;
+                    return bao ? -1 : 1;
                 }
                 if (a.provider === 'mineru' && b.provider === 'mineru') {
                     var mineruOrder = { vlm: 1, pipeline: 2 };
@@ -1679,7 +1740,7 @@
                     var localProfile = configItem.profile || (configItem.pCfg && configItem.pCfg.profile);
                     var localExpectedRange = LOCAL_PPOCR_PROFILE_INFO[normalizeLocalPpOcrProfile(localProfile)].expectedRange;
                     itemEst = getLocalPpOcrExpectedSeconds(localProfile);
-                    itemEstRangeLabel = localExpectedRange[0] + '~' + localExpectedRange[1] + 's';
+                    itemEstRangeLabel = localExpectedRange[0] + '～' + localExpectedRange[1] + 's';
                 }
                 let searchKeys = [configItem.version || '', (configItem.pCfg && configItem.pCfg.provider) || configItem.provider || ''];
                 if (searchKeys[1] && configItem.version) searchKeys.push(searchKeys[1] + ' ' + configItem.version);
@@ -1777,6 +1838,8 @@
                         });
                     }
                     sSet(CONFIG_KEY, JSON.stringify(cfg));
+                    // 引擎切换后立即同步夹注后处理开关：不支持的引擎自动取消勾选且锁定。
+                    if (typeof syncInterlinearPostprocessMenu === 'function') syncInterlinearPostprocessMenu();
                     showToast(`已切换至 ${configItem.displayName}`);
                     // 重置状态栏
                     document.getElementById('ocrStatusMsg').textContent = '等待处理';
@@ -1812,6 +1875,8 @@
             }
             updateLocalPpOcrInterlinearRefineUi();
             syncTopModelSelectionLocks();
+            // 启动/恢复引擎选择后同步夹注后处理菜单与开关状态。
+            if (typeof syncInterlinearPostprocessMenu === 'function') syncInterlinearPostprocessMenu();
             console.log('[OCR列表] 完成, items=' + items.length + ' count=' + count);
         }
 ;
@@ -3631,11 +3696,31 @@ body div { display: inline; }
 ;
 
 
+        function updateOcrTextSelectionMenuItemState() {
+            var item = document.getElementById('ocrTextSelectionModeMenuItem');
+            if (!item) return;
+            if (ocrState.pdfTextSelectionMode) { item.classList.remove('ocr-menu-disabled'); item.removeAttribute('title'); return; }
+            var isPdf = !!ocrState.pdf;
+            var pageNum = getDisplayedOcrPageNumber();
+            var native = isPdf && ocrState.pdfNativeTextContent ? ocrState.pdfNativeTextContent[pageNum] : null;
+            var hasText = !!(native && Array.isArray(native.items) && native.items.some(function(it) { return it && it.str && it.str.trim(); }));
+            if (hasText) {
+                item.classList.remove('ocr-menu-disabled');
+                item.removeAttribute('title');
+            } else {
+                item.classList.add('ocr-menu-disabled');
+                item.title = isPdf ? '当前PDF无内嵌文字层' : '仅双层PDF可用';
+            }
+        }
+;
+
+
         function showOcrLeftMenu(e) {
             e.preventDefault();
             ensureReaderDividerObserver();
             const menu = document.getElementById('ocrLeftContextMenu');
             if (window.mikePdfEditor) window.mikePdfEditor.refreshMenu();
+            updateOcrTextSelectionMenuItemState();
             menu.classList.remove('ai-disabled');
             menu.classList.remove('hidden');
             menu.style.display = 'block';
@@ -3761,13 +3846,17 @@ body div { display: inline; }
 
                 var left = parseFloat(controls.style.left);
                 var top = parseFloat(controls.style.top);
-                if (controls.dataset.ocrZoomPositioned !== '1') {
+                if (controls.dataset.ocrZoomManuallyMoved !== '1') {
+                    // 缩放组默认紧靠翻页组左侧并与之水平居中对齐；
+                    // 每次布局变化时重新计算，避免窗口缩放后两组交叠。
                     var nav = document.getElementById('ocrPageNavControls');
                     var navRect = nav ? nav.getBoundingClientRect() : null;
                     var defaultX = navRect && navRect.width > 0
-                        ? navRect.left - controlRect.width - 4
+                        ? navRect.left - controlRect.width - 8
                         : areaRect.left + 8;
-                    var defaultY = areaRect.bottom - controlRect.height - 4;
+                    var defaultY = navRect && navRect.height > 0
+                        ? navRect.top + (navRect.height - controlRect.height) / 2
+                        : areaRect.bottom - controlRect.height - 4;
                     left = defaultX - paneRect.left - pane.clientLeft;
                     top = defaultY - paneRect.top - pane.clientTop;
                 }
@@ -3806,6 +3895,8 @@ body div { display: inline; }
                     removeDragListeners();
                     controls.classList.remove('is-ocr-dragging');
                     if (wasMoved) {
+                        // 用户手动拖动后保留自定义位置，不再随翻页组自动对齐。
+                        controls.dataset.ocrZoomManuallyMoved = '1';
                         suppressClick = true;
                         setTimeout(function() { suppressClick = false; }, 0);
                     }
@@ -3986,7 +4077,10 @@ body div { display: inline; }
                 controls.style.right = '';
                 controls.style.bottom = '';
                 if (controls === pageControls) delete controls.dataset.ocrPageNavPositioned;
-                else delete controls.dataset.ocrZoomPositioned;
+                else {
+                    delete controls.dataset.ocrZoomPositioned;
+                    delete controls.dataset.ocrZoomManuallyMoved;
+                }
             });
 
             // 清除旧版持久化坐标，避免升级前的位置影响默认布局。
@@ -5562,7 +5656,7 @@ body div { display: inline; }
                 if (title) title.textContent = 'AI古文研读';
                 var sn = localStorage.getItem('v22_softwareName') || '米壳';
                 var mt = document.getElementById('ocrMainTitle');
-                if (mt) mt.textContent = sn + 'AI古文研读工具 V7.7';
+                if (mt) mt.textContent = sn + 'AI古文研读工具 V7.8';
                 restructureForAiMode(true);
             } else {
                 leftPane.style.display = '';
@@ -5577,7 +5671,7 @@ body div { display: inline; }
                 if (title) title.textContent = 'OCR结果';
                 var sn2 = localStorage.getItem('v22_softwareName') || '米壳';
                 var mt2 = document.getElementById('ocrMainTitle');
-                if (mt2) mt2.textContent = sn2 + 'OCR古籍智能整理系统 V7.7';
+                if (mt2) mt2.textContent = sn2 + 'OCR古籍智能整理系统 V7.8';
                 restructureForAiMode(false);
             }
             // 折叠/展开后通过重排确保AI助手按钮h-full生效
@@ -5732,8 +5826,9 @@ body div { display: inline; }
             saveOcrHistory(); // 初始状态入栈
             setOcrLayout(ocrState.currentLayout); // 设置初始布局
             requestAnimationFrame(function() {
-                initOcrZoomControlsDrag();
+                // 先定位翻页组，再按翻页组的最终位置摆放缩放组，避免交叠。
                 initOcrPageNavControlsDrag();
+                initOcrZoomControlsDrag();
             });
 
             ocrUpdateBtnVert();
@@ -6814,6 +6909,11 @@ body div { display: inline; }
             if (ocrState.pdfTextSelectionMode) {
                 clearOcrTextSelectionLayer(true);
                 showToast('已退出选择复制模式');
+                return;
+            }
+            var lockItem = document.getElementById('ocrTextSelectionModeMenuItem');
+            if (lockItem && lockItem.classList.contains('ocr-menu-disabled')) {
+                showToast(lockItem.title || '当前页不可用选择复制模式', 'warning');
                 return;
             }
             ocrState.pdfTextSelectionMode = true;
@@ -8319,7 +8419,7 @@ body div { display: inline; }
                         readerDividerSeparatorToken: readerRegionSeparatorToken
                     };
                     var paddleVlVersion = String(ocrConfigToUse.version || ocrConfigToUse.model || '');
-                    if (paddleVlVersion === 'PaddleOCR-VL-1.8' || paddleVlVersion === 'PaddleOCR-VL-1.6') {
+                    if (paddleVlVersion.indexOf('PaddleOCR-VL') === 0) {
                         ocrResult = applyCenterlineMarkToOcrPayload(ocrResult, activePageSize, activePageNumber);
                         ocrResult = correctInterlinearTextOnlyResult(ocrResult, paddleVlVersion);
                     }
@@ -8342,6 +8442,52 @@ body div { display: inline; }
                 if (_ocrCancelled) { if (window._ocrTimerInterval) { clearInterval(window._ocrTimerInterval); window._ocrTimerInterval = null; } showOcrStatus('操作已取消', 'info'); document.getElementById('ocrCancelBtn')?.classList.add('hidden'); ocrAbortController = null; return; }
 
                 ocrResult = applyCenterlineMarkToOcrPayload(ocrResult, activePageSize, activePageNumber);
+
+                // 夹注后处理兜底：三套引擎原本各自在 OCR 直达路径里调用完整版算法；
+                // 若因分区、缓存或直达路径分支跳过，这里按同一套原函数补跑一次。
+                // 已经写过夹注元数据/纠序标记的结果绝不重复处理，避免重复加括号。
+                if (ocrResult && typeof ocrResult === 'object'
+                    && Array.isArray(ocrResult.results) && ocrResult.results.length >= 3
+                    && !(Array.isArray(ocrResult.interlinearNotes) && ocrResult.interlinearNotes.length)
+                    && !ocrResult.interlinearGeometryCorrected
+                    && !ocrResult.baiduInterlinearGeometryCorrected
+                    && !ocrResult.kandianInterlinearGeometryCorrected
+                    && !ocrResult.baiduDocParseGlyphsExpanded
+                    && !(ocrConfigToUse && ocrConfigToUse.skipInterlinearTextPostprocess)) {
+                    var _jiazhuCfg = ocrConfigToUse || {};
+                    var _jiazhuProv = String(_jiazhuCfg.provider || '').toLowerCase();
+                    var _jiazhuVer = String(_jiazhuCfg.version || _jiazhuCfg.model || '');
+                    var _jiazhuFixed = null;
+                    var _jiazhuLabel = '';
+                    if (_jiazhuProv === 'paddle' && /PP[-\s]?OCRv6/i.test(_jiazhuVer)) {
+                        _jiazhuFixed = correctInterlinearPpOcrV6GeometryOcrResult(ocrResult, 'PP-OCRv6');
+                        _jiazhuLabel = 'PP-OCRv6';
+                    } else if (_jiazhuProv === 'baidu' && /含位置|location/i.test(_jiazhuVer)) {
+                        _jiazhuFixed = correctInterlinearBaiduGeometryOcrResult(ocrResult, '百度 OCR');
+                        _jiazhuLabel = '百度高精度含位置版';
+                    } else if (_jiazhuProv === 'kandian') {
+                        _jiazhuFixed = correctInterlinearKandianGeometryOcrResult(ocrResult, '看典 OCR');
+                        _jiazhuLabel = '看典OCR-v2';
+                    }
+                    if (_jiazhuFixed && _jiazhuFixed !== ocrResult) {
+                        ocrResult = _jiazhuFixed;
+                        __mikeJiazhuDiag(' 兜底补跑夹注后处理', { engine: _jiazhuLabel, boxes: ocrResult.results.length });
+                    } else if (_jiazhuLabel && window.__mikeRecordRuntimeInfo) {
+                        try {
+                            var _jiazhuOpts = getInterlinearPostprocessOptions();
+                            var _jiazhuSample = (ocrResult.results || []).slice(0, 4).map(function (item) {
+                                var loc = item && (item.location || item.box || item.bbox);
+                                return { text: String(item && item.text || '').slice(0, 12), loc: loc };
+                            });
+                            window.__mikeRecordRuntimeInfo('[夹注兜底] ' + _jiazhuLabel + ' 已调用原算法，几何判据未触发重排'
+                                + ' | 开关=' + JSON.stringify(_jiazhuOpts)
+                                + ' | 框数=' + (ocrResult.results || []).length
+                                + ' | 坐标样本=' + JSON.stringify(_jiazhuSample));
+                        } catch (_e) {
+                            window.__mikeRecordRuntimeInfo('[夹注兜底] ' + _jiazhuLabel + ' 已调用原算法，几何判据未触发重排');
+                        }
+                    }
+                }
                 rawOcrData = ocrResult;
                 result = (ocrResult && typeof ocrResult === 'object') ? ocrResult.text : ocrResult;
                 if (ocrResult && typeof ocrResult === 'object' && ocrResult.coordMode === 'mock'
@@ -8531,8 +8677,10 @@ body div { display: inline; }
                         });
                         // 坐标处理：VL1.6/VL1.8 宽块按基准列宽拆分，其他模型直接使用原始坐标
                         if (window._ocrRawBoxes && window._ocrRawBoxes.length > 0) {
-                            // 其他模型：原始坐标直接使用（VL1.6/VL1.8宽块按基准列宽拆分）
-                            var _isVlLayoutModel = aiEngineName && (aiEngineName.indexOf('PaddleOCR-VL-1.8') >= 0 || aiEngineName.indexOf('PaddleOCR-VL-1.6') >= 0);
+                            // 其他模型：原始坐标直接使用（VL1.6/VL1.8宽块按基准列宽拆分）。
+                            // 百度文档解析已给出逐列真实行框，不能再按宽块拆列。
+                            var _isDocParseVl = !!(rawOcrData && rawOcrData.baiduDocParseVl);
+                            var _isVlLayoutModel = !_isDocParseVl && aiEngineName && (aiEngineName.indexOf('PaddleOCR-VL-1.8') >= 0 || aiEngineName.indexOf('PaddleOCR-VL-1.6') >= 0);
                             if (_isVlLayoutModel) {
                                 // 取宽度的中位数作为基准列宽（排除版心等异常窄列）
                                 var _ws = [];
@@ -8591,11 +8739,15 @@ body div { display: inline; }
                     var _coordEngineName = String(aiEngineName || '').toLowerCase();
                     var _isBaiduEngine = /百度|baidu/i.test(_coordEngineName);
                     var _hasBaiduLocation = /(含位置|带位置|位置版|location)/i.test(_coordEngineName);
-                    var _forceEstimatedBoxes = (_isBaiduEngine && !_hasBaiduLocation)
+                    var _isDocParseVlCoord = !!(rawOcrData && rawOcrData.baiduDocParseVl)
+                        || results.some(function(r) { return r && r.source === 'baidu_docparse_span'; });
+                    var _forceEstimatedBoxes = (_isBaiduEngine && !_hasBaiduLocation && !_isDocParseVlCoord)
                         || /deepseek|qwen|glm-ocr|gemini|doubao|豆包|kimi.*(vlm|vision)|多模态|\(vlm\)/i.test(_coordEngineName);
                     if (_forceEstimatedBoxes && results.length) {
                         console.info('[坐标] 引擎未提供可靠字框，改用版面推测:', aiEngineName, results.length);
                         results.length = 0;
+                    } else if (_isDocParseVlCoord && results.length && window.__mikeRecordRuntimeInfo) {
+                        window.__mikeRecordRuntimeInfo('[坐标] 保留百度文档解析真实行框 ' + results.length + ' 个，未使用模拟坐标');
                     }
                     var _readerRegionRecords = rawOcrData && Array.isArray(rawOcrData.readerDividerRegions)
                         ? rawOcrData.readerDividerRegions : null;
@@ -11773,13 +11925,8 @@ function resolveDeepSeekCoordinateTargetSize(pageNumber, fallbackSize) {
                     }
                 });
                 
-                // 自动滚动预览区使第一个高亮可见
-                if (!isPoint) {
-                    const firstBox = overlay.querySelector('.ocr-highlight-box');
-                    if (firstBox) {
-                        firstBox.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
-                    }
-                }
+                // 选区高亮不再自动滚动预览区：scrollIntoView 会连带滚动左侧
+                // 图片容器，导致全选文本后图版顶部被裁掉。图版位置由用户掌控。
             }
         }
 ;
@@ -15141,12 +15288,12 @@ ${textToProcess}`;
                     defaultUrl: ''
                 },
                 'baidu': {
-                    versions: ['标准版', '标准含位置版', '高精度版', '高精度含位置版', '✏️ 自定义模型...'],
+                    versions: ['高精度含位置版', '高精度版', '标准含位置版', '标准版', '✏️ 自定义模型...'],
                     versionUrls: {
-                        '标准版': 'https://cloud.baidu.com/doc/OCR/s/zk3h7xz52',
-                        '标准含位置版': 'https://cloud.baidu.com/doc/OCR/s/vk3h7y58v',
+                        '高精度含位置版': 'https://cloud.baidu.com/doc/OCR/s/tk3h7y2aq',
                         '高精度版': 'https://cloud.baidu.com/doc/OCR/s/1k3h7y3db',
-                        '高精度含位置版': 'https://cloud.baidu.com/doc/OCR/s/tk3h7y2aq'
+                        '标准含位置版': 'https://cloud.baidu.com/doc/OCR/s/vk3h7y58v',
+                        '标准版': 'https://cloud.baidu.com/doc/OCR/s/zk3h7xz52'
                     },
                     defaultUrl: ''
                 },
@@ -15250,7 +15397,8 @@ ${textToProcess}`;
                     if (selectedVersion === 'PP-OCRv6 (本地)') {
                         // Local PP-OCRv6 uses OCR_models\PP-OCRv6 and does not need saved Paddle tokens.
                     } else if (!isCustom) {
-                        const configKey = `paddle_${selectedVersion}`;
+                        // VL1.6 / VL1.8 共用同一份鉴权配置。
+                        const configKey = paddleConfigKeyFor(selectedVersion);
 
                         if (cfg.ocrConfigs[configKey] && cfg.ocrConfigs[configKey].key) {
                             apiKeyInput.value = cfg.ocrConfigs[configKey].key;
@@ -15479,8 +15627,8 @@ ${textToProcess}`;
                         const blob = new Blob([ab], { type: 'image/png' });
                         const fd = new FormData();
                         fd.append('file', blob, 'test.png');
-                        fd.append('model', version || 'PaddleOCR-VL-1.6');
-                        fd.append('optionalPayload', JSON.stringify({ useDocOrientationClassify: false, useDocUnwarping: false, useChartRecognition: false }));
+                        fd.append('model', paddleV2RequestModel(version || 'PaddleOCR-VL-1.6'));
+                        fd.append('optionalPayload', JSON.stringify(paddleV2OptionalPayloadFor(version)));
                         body = fd;
                         // 不设置 Content-Type，让浏览器自动设置 multipart/form-data boundary
                     } else {
@@ -15775,6 +15923,11 @@ ${textToProcess}`;
 
 
         async function callBaiduOcr(imageData, apiKey, secretKey, version) {
+            // 百度智能云「文档解析(PaddleOCR-VL)」套餐/包年引擎走独立异步接口：
+            // 传统 general/accurate 接口无行坐标，只有 paddle-vl-parser 支持 return_span_boxes。
+            if (/paddleocr[-\s]*vl|文档解析/i.test(String(version || ''))) {
+                return await callBaiduDocParseVl(imageData, apiKey, secretKey, version);
+            }
             try {
                 updateOcrProgress(15, '正在获取 Access Token...');
                 const token = await getBaiduAccessToken(apiKey, secretKey);
@@ -15869,6 +16022,170 @@ ${textToProcess}`;
                 return { text: '未识别到文字', results: [] };
             } catch (e) {
                 console.error('[百度OCR] 调用失败:', e);
+                updateOcrProgress(0, '识别失败');
+                throw e;
+            }
+        }
+;
+
+
+        // 百度智能云「文档解析(PaddleOCR-VL)」异步接口：提交任务 → 轮询 → 下载结果 JSON。
+        // 开启 return_span_boxes=true 后，pages[].layouts[].span_boxes[] 给出逐行四点坐标。
+        // 自适应首查等待：根据上一次该接口的实际轮询耗时预测本次首查时机。
+        // 服务端解析耗时稳定在 3~4s，过早查询只会白白消耗每次约 400ms 的代理往返。
+        var _baiduDocParseExpectedPollMs = 3000;
+        async function callBaiduDocParseVl(imageData, apiKey, secretKey, version) {
+            try {
+                var parseClock = Date.now();
+                updateOcrProgress(10, '正在获取 Access Token...');
+                const token = await getBaiduAccessToken(apiKey, secretKey);
+                var tokenDoneAt = Date.now();
+
+                // 文档解析支持最长边 8192px / 10M。优先原图，过大才压缩并记录缩放比。
+                var rawString = String(imageData || '');
+                var mimeMatch = /^data:image\/([a-zA-Z0-9+.-]+);base64,/.exec(rawString);
+                var ext = mimeMatch ? mimeMatch[1].toLowerCase().replace('jpeg', 'jpg') : 'png';
+                var fileBase64 = mimeMatch ? rawString.split(',')[1] : rawString;
+                var scaleX = 1, scaleY = 1;
+                if (fileBase64.length > 7.2 * 1024 * 1024) {
+                    var srcImg = new Image();
+                    await new Promise(function(res, rej) { srcImg.onload = res; srcImg.onerror = rej; srcImg.src = rawString; });
+                    var scale = Math.min(1, 8192 / srcImg.naturalWidth, 8192 / srcImg.naturalHeight);
+                    var canvas = document.createElement('canvas');
+                    canvas.width = Math.max(1, Math.round(srcImg.naturalWidth * scale));
+                    canvas.height = Math.max(1, Math.round(srcImg.naturalHeight * scale));
+                    var ctx = canvas.getContext('2d');
+                    if (!ctx) throw new Error('无法创建图片压缩画布');
+                    ctx.drawImage(srcImg, 0, 0, canvas.width, canvas.height);
+                    var compressed = canvas.toDataURL('image/jpeg', 0.9);
+                    scaleX = srcImg.naturalWidth / canvas.width;
+                    scaleY = srcImg.naturalHeight / canvas.height;
+                    fileBase64 = compressed.split(',')[1] || compressed;
+                    ext = 'jpg';
+                    console.log('[百度文档解析] 图片已压缩:', srcImg.naturalWidth + 'x' + srcImg.naturalHeight, '→', canvas.width + 'x' + canvas.height);
+                }
+
+                var formHeaders = { 'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json' };
+                updateOcrProgress(25, '正在提交文档解析任务...');
+                var submitUrl = 'https://aip.baidubce.com/rest/2.0/brain/online/v2/paddle-vl-parser/task?access_token=' + token;
+                var submitResp = await smartFetch(submitUrl, {
+                    method: 'POST', headers: formHeaders,
+                    body: new URLSearchParams({
+                        file_data: fileBase64,
+                        file_name: 'page.' + ext,
+                        return_span_boxes: 'true',
+                        angle_adjust: 'false'
+                    }).toString()
+                }, 'auto');
+                var submitData = JSON.parse(await submitResp.text());
+                if (submitData.error_code) throw new Error('文档解析提交失败: ' + (submitData.error_msg || '') + ' (' + submitData.error_code + ')');
+                var taskId = submitData.result && submitData.result.task_id;
+                if (!taskId) throw new Error('文档解析未返回 task_id');
+                var submitDoneAt = Date.now();
+                console.log('[百度文档解析] task_id:', taskId);
+
+                var queryUrl = 'https://aip.baidubce.com/rest/2.0/brain/online/v2/paddle-vl-parser/task/query?access_token=' + token;
+                var parseResultUrl = null;
+                // 提交后立即查一次；未完成时先用短间隔轮询，再逐步放宽，避免固定 2.5s 首等。
+                // 每次 query 走本地代理往返约 400ms，过密的间隔只会成倍增加无效请求。
+                // 用上次实测轮询耗时预测首查时机（下限 1.5s，上限 8s），服务端常在 3~4s 完成，
+                // 通常首查或第二次查询即命中；连续识别时会自动收敛到该账号的真实解析速度。
+                var firstDelay = Math.max(1500, Math.min(8000, Math.round(_baiduDocParseExpectedPollMs)));
+                var pollDelays = [firstDelay, 900, 1200, 2000];
+                var pollStartedAt = Date.now();
+                var attempt = 0;
+                for (; attempt < 80; attempt++) {
+                    var pollDelay = attempt < pollDelays.length ? pollDelays[attempt] : 2500;
+                    if (pollDelay > 0) await new Promise(function(r) { setTimeout(r, pollDelay); });
+                    updateOcrProgress(Math.min(85, 30 + attempt * 1.2), '正在等待文档解析...');
+                    var queryResp = await smartFetch(queryUrl, {
+                        method: 'POST', headers: formHeaders,
+                        body: new URLSearchParams({ task_id: taskId }).toString()
+                    }, 'auto');
+                    var queryData = JSON.parse(await queryResp.text());
+                    if (queryData.error_code) throw new Error('文档解析查询失败: ' + (queryData.error_msg || '') + ' (' + queryData.error_code + ')');
+                    var status = (queryData.result || {}).status;
+                    if (status === 'success') { parseResultUrl = queryData.result.parse_result_url; break; }
+                    if (status === 'failed') throw new Error('文档解析失败: ' + ((queryData.result || {}).task_error || '未知原因'));
+                }
+                var pollDoneAt = Date.now();
+                // 记录本次实际轮询耗时，供下一次识别预测首查时机。
+                _baiduDocParseExpectedPollMs = Math.max(1500, Math.min(8000, pollDoneAt - pollStartedAt));
+                if (!parseResultUrl) throw new Error('文档解析超时（等待结果约 2 分钟）');
+
+                updateOcrProgress(88, '正在下载行坐标结果...');
+                var resultResp = await smartFetch(parseResultUrl, { headers: { 'Accept': 'application/json' } }, 'auto');
+                var parsed = JSON.parse(await resultResp.text());
+                var parsedAt = Date.now();
+                var timingText = '[百度文档解析] 耗时分解：token ' + (tokenDoneAt - parseClock)
+                    + 'ms，提交 ' + (submitDoneAt - tokenDoneAt)
+                    + 'ms，轮询 ' + (pollDoneAt - pollStartedAt) + 'ms（' + (attempt + 1) + ' 次）'
+                    + '，下载 ' + (parsedAt - pollDoneAt) + 'ms，合计 ' + (parsedAt - parseClock) + 'ms';
+                console.info(timingText);
+                if (window.__mikeRecordRuntimeInfo) window.__mikeRecordRuntimeInfo(timingText);
+
+                var items = [], textParts = [];
+                (parsed.pages || []).forEach(function(page) {
+                    (page.layouts || []).forEach(function(layout, layoutIndex) {
+                        (layout.span_boxes || []).forEach(function(span) {
+                            var t = String(span.text || '').trim();
+                            if (!t) return;
+                            var location = ppOcrV2Box(span.location);
+                            if (!location) return;
+                            var polygon = ppOcrV2Polygon(span.location);
+                            if (scaleX !== 1 || scaleY !== 1) {
+                                location.left = Math.round(location.left * scaleX);
+                                location.top = Math.round(location.top * scaleY);
+                                location.width = Math.round(location.width * scaleX);
+                                location.height = Math.round(location.height * scaleY);
+                                if (polygon) polygon = polygon.map(function(pt) { return [Math.round(pt[0] * scaleX), Math.round(pt[1] * scaleY)]; });
+                            }
+                            location.source = 'baidu_docparse_span';
+                            var item = { text: t, location: location, layoutIndex: layoutIndex };
+                            if (polygon) item.polygon = polygon;
+                            items.push(item); textParts.push(t);
+                        });
+                    });
+                });
+                if (!items.length) {
+                    // 兜底：接口未给 span_boxes 时用 layout 块级坐标，保证仍能出结果。
+                    (parsed.pages || []).forEach(function(page) {
+                        (page.layouts || []).forEach(function(layout, layoutIndex) {
+                            var t = String(layout.text || '').trim();
+                            var pos = layout.position;
+                            if (!t || !Array.isArray(pos) || pos.length < 4) return;
+                            var box = {
+                                left: Number(pos[0]) * scaleX, top: Number(pos[1]) * scaleY,
+                                width: Number(pos[2]) * scaleX, height: Number(pos[3]) * scaleY,
+                                source: 'baidu_docparse_layout'
+                            };
+                            if (![box.left, box.top, box.width, box.height].every(Number.isFinite) || box.width <= 0 || box.height <= 0) return;
+                            items.push({ text: t, location: box, layoutIndex: layoutIndex }); textParts.push(t);
+                        });
+                    });
+                    console.warn('[百度文档解析] 未返回 span_boxes，已回退到 layout 块级坐标');
+                }
+                if (!items.length) return { text: '未识别到文字', results: [] };
+
+                var text = textParts.join('\n');
+                updateOcrProgress(100, '识别完成');
+                console.log('[百度文档解析] 行坐标数量:', items.length);
+                var ordered = orderBaiduVerticalLineResults({ text: text, results: items });
+                // 文档解析只展开逐字框，保留 API 原始行序；不做夹注合并或重排。
+                var corrected = expandDocParseVlGlyphResults({ text: text, results: items });
+                if (corrected && !corrected.textOrientation) {
+                    var detectedOrientation = inferOcrTextOrientationFromResults(corrected.results, null);
+                    if (detectedOrientation) corrected.textOrientation = detectedOrientation;
+                }
+                // 明确标记：本结果含真实行框，禁止下游按“百度无位置版”清空坐标。
+                corrected.baiduDocParseVl = true;
+                corrected.coordMode = 'baidu_docparse_span';
+                if (window.__mikeRecordRuntimeInfo) {
+                    window.__mikeRecordRuntimeInfo('[百度文档解析] 真实行框已写入，共 ' + items.length + ' 行');
+                }
+                return corrected;
+            } catch (e) {
+                console.error('[百度文档解析] 调用失败:', e);
                 updateOcrProgress(0, '识别失败');
                 throw e;
             }
@@ -16170,13 +16487,13 @@ ${textToProcess}`;
         function correctInterlinearPpOcrV6GeometryOcrResult(payload, engineLabel) {
             if (!payload || !Array.isArray(payload.results)) return payload;
             var interlinearOptions = getInterlinearPostprocessOptions();
-            if (!interlinearOptions.enablePostprocess) return payload;
+            if (!interlinearOptions.enablePostprocess) { __mikeJiazhuDiag(' 后处理开关关闭，原样返回', {engine: String(engineLabel||''), boxes: (payload.results||[]).length}); return payload; }
             var geometryResults = payload.results;
             var geometrySource = 'line-boxes';
             if (geometryResults.length < 3) {
                 console.info('[夹注纠序] 定位框不足，保留 OCR 原始结果', {
                     engine: engineLabel, boxes: geometryResults.length, source: geometrySource
-                });
+                }); __mikeJiazhuDiag(' 定位框不足，保留 OCR 原始结果', {engine: String(engineLabel||''), boxes: geometryResults.length, noteSegments: (typeof noteSegments!=='undefined' && noteSegments)?noteSegments.length:undefined, pairedNotes: (typeof pairedPairCount!=='undefined')?pairedPairCount:undefined, singleNotes: (typeof singleNoteCount!=='undefined')?singleNoteCount:undefined, protectedBody: (typeof bodyLikeNoteSegments!=='undefined' && bodyLikeNoteSegments)?bodyLikeNoteSegments.length:undefined, wasChanged: (typeof reconstructedText!=='undefined' && typeof sourceText!=='undefined')?(reconstructedText!==sourceText):undefined});
                 return payload;
             }
 
@@ -16326,7 +16643,7 @@ ${textToProcess}`;
             if (rawItems.length < 3) {
                 console.info('[夹注纠序] 有效定位框不足，保留 OCR 原始结果', {
                     engine: engineLabel, boxes: rawItems.length, source: geometrySource
-                });
+                }); __mikeJiazhuDiag(' 有效定位框不足，保留 OCR 原始结果', {engine: String(engineLabel||''), boxes: geometryResults.length, noteSegments: (typeof noteSegments!=='undefined' && noteSegments)?noteSegments.length:undefined, pairedNotes: (typeof pairedPairCount!=='undefined')?pairedPairCount:undefined, singleNotes: (typeof singleNoteCount!=='undefined')?singleNoteCount:undefined, protectedBody: (typeof bodyLikeNoteSegments!=='undefined' && bodyLikeNoteSegments)?bodyLikeNoteSegments.length:undefined, wasChanged: (typeof reconstructedText!=='undefined' && typeof sourceText!=='undefined')?(reconstructedText!==sourceText):undefined});
                 return payload;
             }
 
@@ -16335,7 +16652,7 @@ ${textToProcess}`;
             if (locatedChars < 3 || hanChars / Math.max(1, locatedChars) < 0.45) {
                 console.info('[夹注纠序] 汉字定位结果不足，保留 OCR 原始结果', {
                     engine: engineLabel, locatedChars: locatedChars, hanChars: hanChars, source: geometrySource
-                });
+                }); __mikeJiazhuDiag(' 汉字定位结果不足，保留 OCR 原始结果', {engine: String(engineLabel||''), boxes: geometryResults.length, noteSegments: (typeof noteSegments!=='undefined' && noteSegments)?noteSegments.length:undefined, pairedNotes: (typeof pairedPairCount!=='undefined')?pairedPairCount:undefined, singleNotes: (typeof singleNoteCount!=='undefined')?singleNoteCount:undefined, protectedBody: (typeof bodyLikeNoteSegments!=='undefined' && bodyLikeNoteSegments)?bodyLikeNoteSegments.length:undefined, wasChanged: (typeof reconstructedText!=='undefined' && typeof sourceText!=='undefined')?(reconstructedText!==sourceText):undefined});
                 return payload;
             }
 
@@ -16379,7 +16696,7 @@ ${textToProcess}`;
                 glyph.cx = glyph.box.left + glyph.box.width / 2;
                 glyph.cy = glyph.box.top + glyph.box.height / 2;
             });
-            if (glyphs.length < 4) return payload;
+            if (glyphs.length < 4) { __mikeJiazhuDiag(' 有效单字不足，原样返回', {engine: String(engineLabel||''), boxes: (payload.results||[]).length, glyphs: glyphs.length}); return payload; }
 
             // 全页 Wcol 可能被标题或偏宽识别框抬高；用接近正文宽度的上位字框
             // 估计正文单字宽，避免把局部偏窄但正常字号的正文划入夹注。
@@ -16400,7 +16717,7 @@ ${textToProcess}`;
                 console.info('[夹注纠序] 坐标未显示竖排版式，保留 OCR 原始结果', {
                     engine: engineLabel, boxes: rawItems.length, tallRatio: Number(tallRatio.toFixed(2)),
                     xBands: roughX.length, yBands: roughYCount, source: geometrySource
-                });
+                }); __mikeJiazhuDiag(' 坐标未显示竖排版式，保留 OCR 原始结果', {engine: String(engineLabel||''), boxes: geometryResults.length, noteSegments: (typeof noteSegments!=='undefined' && noteSegments)?noteSegments.length:undefined, pairedNotes: (typeof pairedPairCount!=='undefined')?pairedPairCount:undefined, singleNotes: (typeof singleNoteCount!=='undefined')?singleNoteCount:undefined, protectedBody: (typeof bodyLikeNoteSegments!=='undefined' && bodyLikeNoteSegments)?bodyLikeNoteSegments.length:undefined, wasChanged: (typeof reconstructedText!=='undefined' && typeof sourceText!=='undefined')?(reconstructedText!==sourceText):undefined});
                 return payload;
             }
 
@@ -16427,7 +16744,7 @@ ${textToProcess}`;
                 console.info('[夹注纠序] 未能可靠区分正文列，保留 OCR 原始结果', {
                     engine: engineLabel, bodyGlyphs: bodyGlyphs.length, smallGlyphs: smallGlyphs.length,
                     columnWidth: Number(columnWidth.toFixed(1)), bodyCharHeight: Number(bodyCharHeight.toFixed(1))
-                });
+                }); __mikeJiazhuDiag(' 未能可靠区分正文列，保留 OCR 原始结果', {engine: String(engineLabel||''), boxes: geometryResults.length, noteSegments: (typeof noteSegments!=='undefined' && noteSegments)?noteSegments.length:undefined, pairedNotes: (typeof pairedPairCount!=='undefined')?pairedPairCount:undefined, singleNotes: (typeof singleNoteCount!=='undefined')?singleNoteCount:undefined, protectedBody: (typeof bodyLikeNoteSegments!=='undefined' && bodyLikeNoteSegments)?bodyLikeNoteSegments.length:undefined, wasChanged: (typeof reconstructedText!=='undefined' && typeof sourceText!=='undefined')?(reconstructedText!==sourceText):undefined});
                 return payload;
             }
 
@@ -16665,7 +16982,7 @@ ${textToProcess}`;
                 });
                 if (text) outputParts.push(text);
             });
-            if (!outputParts.length) return payload;
+            if (!outputParts.length) { __mikeJiazhuDiag(' 输出列为空，原样返回', {engine: String(engineLabel||''), boxes: (payload.results||[]).length, noteSegments: (typeof noteSegments!=='undefined'&&noteSegments)?noteSegments.length:undefined, pairedNotes: (typeof pairedPairCount!=='undefined')?pairedPairCount:undefined}); return payload; }
 
             var reconstructedText = outputParts.join('\n');
             if (reconstructedText === sourceText && !marginNotes.length) {
@@ -16676,7 +16993,7 @@ ${textToProcess}`;
                     protectedBodySegments: bodyLikeNoteSegments.length,
                     columnWidth: Number(columnWidth.toFixed(1)),
                     columnPitch: Number(columnPitch.toFixed(1))
-                });
+                }); __mikeJiazhuDiag(' 几何重建未改变原文', {engine: String(engineLabel||''), boxes: geometryResults.length, noteSegments: (typeof noteSegments!=='undefined' && noteSegments)?noteSegments.length:undefined, pairedNotes: (typeof pairedPairCount!=='undefined')?pairedPairCount:undefined, singleNotes: (typeof singleNoteCount!=='undefined')?singleNoteCount:undefined, protectedBody: (typeof bodyLikeNoteSegments!=='undefined' && bodyLikeNoteSegments)?bodyLikeNoteSegments.length:undefined, wasChanged: (typeof reconstructedText!=='undefined' && typeof sourceText!=='undefined')?(reconstructedText!==sourceText):undefined});
             } else {
                 console.info('[夹注纠序] ' + String(engineLabel || 'OCR') + ' 已按栏距、夹注纵向区段重建', {
                     source: geometrySource, columns: outputColumns.length, noteSegments: noteSegments.length,
@@ -16687,7 +17004,7 @@ ${textToProcess}`;
                     marginNotes: marginNotes.length,
                     narrowFramesAsBody: candidateNoteSegments.length - pairedSegments.size,
                     reconstructedChars: Array.from(reconstructedText.replace(/\s/g, '')).length
-                });
+                }); __mikeJiazhuDiag(' ' + String(engineLabel || 'OCR') + ' 已按栏距、夹注纵向区段重建', {engine: String(engineLabel||''), boxes: geometryResults.length, noteSegments: (typeof noteSegments!=='undefined' && noteSegments)?noteSegments.length:undefined, pairedNotes: (typeof pairedPairCount!=='undefined')?pairedPairCount:undefined, singleNotes: (typeof singleNoteCount!=='undefined')?singleNoteCount:undefined, protectedBody: (typeof bodyLikeNoteSegments!=='undefined' && bodyLikeNoteSegments)?bodyLikeNoteSegments.length:undefined, wasChanged: (typeof reconstructedText!=='undefined' && typeof sourceText!=='undefined')?(reconstructedText!==sourceText):undefined});
             }
             var correctedPayload = Object.assign({}, payload, {
                 text: reconstructedText,
@@ -16703,16 +17020,94 @@ ${textToProcess}`;
 
         // 看典 OCR 的夹注几何纠序独立实现，避免改动 PP-OCRv6 与百度高精度的处理逻辑。
         // 百度高精度夹注处理器单独维护，保留原有百度专用栏距阈值。
+        // 百度文档解析(PaddleOCR-VL)先展开逐字框，再用完整版的百度几何夹注算法纠序。
+        // 安全兜底：若纠序导致正文字符集合变化（重叠宽框/倒置 x 插入错误文字），
+        // 则保留 API 原始 span 顺序，避免重现此前的夹注错乱。
+        function expandDocParseVlGlyphResults(payload) {
+            if (!payload || !Array.isArray(payload.results)) return payload;
+            var glyphResults = [], lines = [];
+            payload.results.forEach(function(item) {
+                var text = String(item && item.text || '');
+                if (!text.trim()) return;
+                lines.push(text.trim());
+                var loc = item && (item.location || item.box || item.bbox);
+                if (!loc) return;
+                var left = Number(loc.left), top = Number(loc.top);
+                var width = Number(loc.width), height = Number(loc.height);
+                if (![left, top, width, height].every(Number.isFinite) || width <= 0 || height <= 0) return;
+                var characters = Array.from(text.replace(/\s/g, ''));
+                if (!characters.length) return;
+                var glyphHeight = height / characters.length;
+                characters.forEach(function(character, index) {
+                    glyphResults.push({
+                        text: character,
+                        location: {
+                            left: left,
+                            top: top + glyphHeight * index,
+                            width: width,
+                            height: glyphHeight,
+                            source: 'baidu_docparse_span'
+                        }
+                    });
+                });
+            });
+            if (!glyphResults.length) return payload;
+            var expanded = Object.assign({}, payload, {
+                text: lines.join('\n'),
+                results: glyphResults,
+                textOrientation: 'vertical',
+                baiduDocParseGlyphsExpanded: true
+            });
+            var opts = (typeof getInterlinearPostprocessOptions === 'function')
+                ? getInterlinearPostprocessOptions() : null;
+            if (opts && opts.enablePostprocess === false) {
+                if (window.__mikeRecordRuntimeInfo) {
+                    window.__mikeRecordRuntimeInfo('[百度文档解析] 已展开 ' + glyphResults.length
+                        + ' 个逐字框（夹注后处理开关关闭，保留原始行序）');
+                }
+                return expanded;
+            }
+            // 复用完整版的百度几何夹注算法，不重新设计。
+            var corrected = null;
+            try {
+                corrected = correctInterlinearBaiduGeometryOcrResult(expanded, '百度文档解析');
+            } catch (e) {
+                corrected = null;
+            }
+            if (corrected && corrected !== expanded && Array.isArray(corrected.results)) {
+                var chars = function (value) {
+                    // 夹注纠序的目的就是改变顺序，不能比较字符串顺序。
+                // 只校验字符多重集一致（不增删字、不替换字），避免错乱插入。
+                return String(value || '').replace(/[\s〔〕\[\]]/g, '').split('').sort().join('');
+                };
+                if (chars(corrected.text) === chars(expanded.text)) {
+                    if (window.__mikeRecordRuntimeInfo) {
+                        window.__mikeRecordRuntimeInfo('[百度文档解析] 已按完整版百度夹注算法纠序，正文字符集合一致');
+                    }
+                    return Object.assign({}, corrected, { baiduDocParseGlyphsExpanded: true });
+                }
+                if (window.__mikeRecordRuntimeInfo) {
+                    window.__mikeRecordRuntimeInfo('[百度文档解析] 夹注纠序改变正文字符，已回退保留 API 原始行序');
+                }
+            }
+            if (window.__mikeRecordRuntimeInfo) {
+                window.__mikeRecordRuntimeInfo('[百度文档解析] 已展开 ' + glyphResults.length
+                    + ' 个逐字框（保留原始行序）');
+            }
+            return expanded;
+        };
+
+
         function correctInterlinearBaiduGeometryOcrResult(payload, engineLabel) {
             if (!payload || !Array.isArray(payload.results)) return payload;
             var interlinearOptions = getInterlinearPostprocessOptions();
-            if (!interlinearOptions.enablePostprocess) return payload;
+            if (!interlinearOptions.enablePostprocess) { __mikeJiazhuDiag(' 后处理开关关闭，原样返回', {engine: String(engineLabel||''), boxes: (payload.results||[]).length}); return payload; }
             var geometryResults = payload.results;
             var geometrySource = 'line-boxes';
             if (geometryResults.length < 3) {
                 console.info('[夹注纠序] 定位框不足，保留 OCR 原始结果', {
                     engine: engineLabel, boxes: geometryResults.length, source: geometrySource
-                });
+                }); __mikeJiazhuDiag(' 定位框不足，保留 OCR 原始结果', {engine: String(engineLabel||''), boxes: geometryResults.length, noteSegments: (typeof noteSegments!=='undefined' && noteSegments)?noteSegments.length:undefined, pairedNotes: (typeof pairedPairCount!=='undefined')?pairedPairCount:undefined, singleNotes: (typeof singleNoteCount!=='undefined')?singleNoteCount:undefined, protectedBody: (typeof bodyLikeNoteSegments!=='undefined' && bodyLikeNoteSegments)?bodyLikeNoteSegments.length:undefined, wasChanged: (typeof reconstructedText!=='undefined' && typeof sourceText!=='undefined')?(reconstructedText!==sourceText):undefined});
                 return payload;
             }
 
@@ -16862,7 +17257,7 @@ ${textToProcess}`;
             if (rawItems.length < 3) {
                 console.info('[夹注纠序] 有效定位框不足，保留 OCR 原始结果', {
                     engine: engineLabel, boxes: rawItems.length, source: geometrySource
-                });
+                }); __mikeJiazhuDiag(' 有效定位框不足，保留 OCR 原始结果', {engine: String(engineLabel||''), boxes: geometryResults.length, noteSegments: (typeof noteSegments!=='undefined' && noteSegments)?noteSegments.length:undefined, pairedNotes: (typeof pairedPairCount!=='undefined')?pairedPairCount:undefined, singleNotes: (typeof singleNoteCount!=='undefined')?singleNoteCount:undefined, protectedBody: (typeof bodyLikeNoteSegments!=='undefined' && bodyLikeNoteSegments)?bodyLikeNoteSegments.length:undefined, wasChanged: (typeof reconstructedText!=='undefined' && typeof sourceText!=='undefined')?(reconstructedText!==sourceText):undefined});
                 return payload;
             }
 
@@ -16871,7 +17266,7 @@ ${textToProcess}`;
             if (locatedChars < 3 || hanChars / Math.max(1, locatedChars) < 0.45) {
                 console.info('[夹注纠序] 汉字定位结果不足，保留 OCR 原始结果', {
                     engine: engineLabel, locatedChars: locatedChars, hanChars: hanChars, source: geometrySource
-                });
+                }); __mikeJiazhuDiag(' 汉字定位结果不足，保留 OCR 原始结果', {engine: String(engineLabel||''), boxes: geometryResults.length, noteSegments: (typeof noteSegments!=='undefined' && noteSegments)?noteSegments.length:undefined, pairedNotes: (typeof pairedPairCount!=='undefined')?pairedPairCount:undefined, singleNotes: (typeof singleNoteCount!=='undefined')?singleNoteCount:undefined, protectedBody: (typeof bodyLikeNoteSegments!=='undefined' && bodyLikeNoteSegments)?bodyLikeNoteSegments.length:undefined, wasChanged: (typeof reconstructedText!=='undefined' && typeof sourceText!=='undefined')?(reconstructedText!==sourceText):undefined});
                 return payload;
             }
 
@@ -16915,7 +17310,7 @@ ${textToProcess}`;
                 glyph.cx = glyph.box.left + glyph.box.width / 2;
                 glyph.cy = glyph.box.top + glyph.box.height / 2;
             });
-            if (glyphs.length < 4) return payload;
+            if (glyphs.length < 4) { __mikeJiazhuDiag(' 有效单字不足，原样返回', {engine: String(engineLabel||''), boxes: (payload.results||[]).length, glyphs: glyphs.length}); return payload; }
 
             // 全页 Wcol 可能被标题或偏宽识别框抬高；用接近正文宽度的上位字框
             // 估计正文单字宽，避免把局部偏窄但正常字号的正文划入夹注。
@@ -16936,7 +17331,7 @@ ${textToProcess}`;
                 console.info('[夹注纠序] 坐标未显示竖排版式，保留 OCR 原始结果', {
                     engine: engineLabel, boxes: rawItems.length, tallRatio: Number(tallRatio.toFixed(2)),
                     xBands: roughX.length, yBands: roughYCount, source: geometrySource
-                });
+                }); __mikeJiazhuDiag(' 坐标未显示竖排版式，保留 OCR 原始结果', {engine: String(engineLabel||''), boxes: geometryResults.length, noteSegments: (typeof noteSegments!=='undefined' && noteSegments)?noteSegments.length:undefined, pairedNotes: (typeof pairedPairCount!=='undefined')?pairedPairCount:undefined, singleNotes: (typeof singleNoteCount!=='undefined')?singleNoteCount:undefined, protectedBody: (typeof bodyLikeNoteSegments!=='undefined' && bodyLikeNoteSegments)?bodyLikeNoteSegments.length:undefined, wasChanged: (typeof reconstructedText!=='undefined' && typeof sourceText!=='undefined')?(reconstructedText!==sourceText):undefined});
                 return payload;
             }
 
@@ -16963,7 +17358,7 @@ ${textToProcess}`;
                 console.info('[夹注纠序] 未能可靠区分正文列，保留 OCR 原始结果', {
                     engine: engineLabel, bodyGlyphs: bodyGlyphs.length, smallGlyphs: smallGlyphs.length,
                     columnWidth: Number(columnWidth.toFixed(1)), bodyCharHeight: Number(bodyCharHeight.toFixed(1))
-                });
+                }); __mikeJiazhuDiag(' 未能可靠区分正文列，保留 OCR 原始结果', {engine: String(engineLabel||''), boxes: geometryResults.length, noteSegments: (typeof noteSegments!=='undefined' && noteSegments)?noteSegments.length:undefined, pairedNotes: (typeof pairedPairCount!=='undefined')?pairedPairCount:undefined, singleNotes: (typeof singleNoteCount!=='undefined')?singleNoteCount:undefined, protectedBody: (typeof bodyLikeNoteSegments!=='undefined' && bodyLikeNoteSegments)?bodyLikeNoteSegments.length:undefined, wasChanged: (typeof reconstructedText!=='undefined' && typeof sourceText!=='undefined')?(reconstructedText!==sourceText):undefined});
                 return payload;
             }
 
@@ -17201,7 +17596,7 @@ ${textToProcess}`;
                 });
                 if (text) outputParts.push(text);
             });
-            if (!outputParts.length) return payload;
+            if (!outputParts.length) { __mikeJiazhuDiag(' 输出列为空，原样返回', {engine: String(engineLabel||''), boxes: (payload.results||[]).length, noteSegments: (typeof noteSegments!=='undefined'&&noteSegments)?noteSegments.length:undefined, pairedNotes: (typeof pairedPairCount!=='undefined')?pairedPairCount:undefined}); return payload; }
 
             var reconstructedText = outputParts.join('\n');
             if (reconstructedText === sourceText && !marginNotes.length) {
@@ -17212,7 +17607,7 @@ ${textToProcess}`;
                     protectedBodySegments: bodyLikeNoteSegments.length,
                     columnWidth: Number(columnWidth.toFixed(1)),
                     columnPitch: Number(columnPitch.toFixed(1))
-                });
+                }); __mikeJiazhuDiag(' 几何重建未改变原文', {engine: String(engineLabel||''), boxes: geometryResults.length, noteSegments: (typeof noteSegments!=='undefined' && noteSegments)?noteSegments.length:undefined, pairedNotes: (typeof pairedPairCount!=='undefined')?pairedPairCount:undefined, singleNotes: (typeof singleNoteCount!=='undefined')?singleNoteCount:undefined, protectedBody: (typeof bodyLikeNoteSegments!=='undefined' && bodyLikeNoteSegments)?bodyLikeNoteSegments.length:undefined, wasChanged: (typeof reconstructedText!=='undefined' && typeof sourceText!=='undefined')?(reconstructedText!==sourceText):undefined});
             } else {
                 console.info('[夹注纠序] ' + String(engineLabel || 'OCR') + ' 已按栏距、夹注纵向区段重建', {
                     source: geometrySource, columns: outputColumns.length, noteSegments: noteSegments.length,
@@ -17223,7 +17618,7 @@ ${textToProcess}`;
                     marginNotes: marginNotes.length,
                     narrowFramesAsBody: candidateNoteSegments.length - pairedSegments.size,
                     reconstructedChars: Array.from(reconstructedText.replace(/\s/g, '')).length
-                });
+                }); __mikeJiazhuDiag(' ' + String(engineLabel || 'OCR') + ' 已按栏距、夹注纵向区段重建', {engine: String(engineLabel||''), boxes: geometryResults.length, noteSegments: (typeof noteSegments!=='undefined' && noteSegments)?noteSegments.length:undefined, pairedNotes: (typeof pairedPairCount!=='undefined')?pairedPairCount:undefined, singleNotes: (typeof singleNoteCount!=='undefined')?singleNoteCount:undefined, protectedBody: (typeof bodyLikeNoteSegments!=='undefined' && bodyLikeNoteSegments)?bodyLikeNoteSegments.length:undefined, wasChanged: (typeof reconstructedText!=='undefined' && typeof sourceText!=='undefined')?(reconstructedText!==sourceText):undefined});
             }
             var correctedPayload = Object.assign({}, payload, {
                 text: reconstructedText,
@@ -17241,13 +17636,13 @@ ${textToProcess}`;
         function correctInterlinearKandianGeometryOcrResult(payload, engineLabel) {
             if (!payload || !Array.isArray(payload.results)) return payload;
             var interlinearOptions = getInterlinearPostprocessOptions();
-            if (!interlinearOptions.enablePostprocess) return payload;
+            if (!interlinearOptions.enablePostprocess) { __mikeJiazhuDiag(' 后处理开关关闭，原样返回', {engine: String(engineLabel||''), boxes: (payload.results||[]).length}); return payload; }
             var geometryResults = payload.results;
             var geometrySource = 'line-boxes';
             if (geometryResults.length < 3) {
                 console.info('[夹注纠序] 定位框不足，保留 OCR 原始结果', {
                     engine: engineLabel, boxes: geometryResults.length, source: geometrySource
-                });
+                }); __mikeJiazhuDiag(' 定位框不足，保留 OCR 原始结果', {engine: String(engineLabel||''), boxes: geometryResults.length, noteSegments: (typeof noteSegments!=='undefined' && noteSegments)?noteSegments.length:undefined, pairedNotes: (typeof pairedPairCount!=='undefined')?pairedPairCount:undefined, singleNotes: (typeof singleNoteCount!=='undefined')?singleNoteCount:undefined, protectedBody: (typeof bodyLikeNoteSegments!=='undefined' && bodyLikeNoteSegments)?bodyLikeNoteSegments.length:undefined, wasChanged: (typeof reconstructedText!=='undefined' && typeof sourceText!=='undefined')?(reconstructedText!==sourceText):undefined});
                 return payload;
             }
 
@@ -17397,7 +17792,7 @@ ${textToProcess}`;
             if (rawItems.length < 3) {
                 console.info('[夹注纠序] 有效定位框不足，保留 OCR 原始结果', {
                     engine: engineLabel, boxes: rawItems.length, source: geometrySource
-                });
+                }); __mikeJiazhuDiag(' 有效定位框不足，保留 OCR 原始结果', {engine: String(engineLabel||''), boxes: geometryResults.length, noteSegments: (typeof noteSegments!=='undefined' && noteSegments)?noteSegments.length:undefined, pairedNotes: (typeof pairedPairCount!=='undefined')?pairedPairCount:undefined, singleNotes: (typeof singleNoteCount!=='undefined')?singleNoteCount:undefined, protectedBody: (typeof bodyLikeNoteSegments!=='undefined' && bodyLikeNoteSegments)?bodyLikeNoteSegments.length:undefined, wasChanged: (typeof reconstructedText!=='undefined' && typeof sourceText!=='undefined')?(reconstructedText!==sourceText):undefined});
                 return payload;
             }
 
@@ -17406,7 +17801,7 @@ ${textToProcess}`;
             if (locatedChars < 3 || hanChars / Math.max(1, locatedChars) < 0.45) {
                 console.info('[夹注纠序] 汉字定位结果不足，保留 OCR 原始结果', {
                     engine: engineLabel, locatedChars: locatedChars, hanChars: hanChars, source: geometrySource
-                });
+                }); __mikeJiazhuDiag(' 汉字定位结果不足，保留 OCR 原始结果', {engine: String(engineLabel||''), boxes: geometryResults.length, noteSegments: (typeof noteSegments!=='undefined' && noteSegments)?noteSegments.length:undefined, pairedNotes: (typeof pairedPairCount!=='undefined')?pairedPairCount:undefined, singleNotes: (typeof singleNoteCount!=='undefined')?singleNoteCount:undefined, protectedBody: (typeof bodyLikeNoteSegments!=='undefined' && bodyLikeNoteSegments)?bodyLikeNoteSegments.length:undefined, wasChanged: (typeof reconstructedText!=='undefined' && typeof sourceText!=='undefined')?(reconstructedText!==sourceText):undefined});
                 return payload;
             }
 
@@ -17450,7 +17845,7 @@ ${textToProcess}`;
                 glyph.cx = glyph.box.left + glyph.box.width / 2;
                 glyph.cy = glyph.box.top + glyph.box.height / 2;
             });
-            if (glyphs.length < 4) return payload;
+            if (glyphs.length < 4) { __mikeJiazhuDiag(' 有效单字不足，原样返回', {engine: String(engineLabel||''), boxes: (payload.results||[]).length, glyphs: glyphs.length}); return payload; }
 
             // 全页 Wcol 可能被标题或偏宽识别框抬高；用接近正文宽度的上位字框
             // 估计正文单字宽，避免把局部偏窄但正常字号的正文划入夹注。
@@ -17471,7 +17866,7 @@ ${textToProcess}`;
                 console.info('[夹注纠序] 坐标未显示竖排版式，保留 OCR 原始结果', {
                     engine: engineLabel, boxes: rawItems.length, tallRatio: Number(tallRatio.toFixed(2)),
                     xBands: roughX.length, yBands: roughYCount, source: geometrySource
-                });
+                }); __mikeJiazhuDiag(' 坐标未显示竖排版式，保留 OCR 原始结果', {engine: String(engineLabel||''), boxes: geometryResults.length, noteSegments: (typeof noteSegments!=='undefined' && noteSegments)?noteSegments.length:undefined, pairedNotes: (typeof pairedPairCount!=='undefined')?pairedPairCount:undefined, singleNotes: (typeof singleNoteCount!=='undefined')?singleNoteCount:undefined, protectedBody: (typeof bodyLikeNoteSegments!=='undefined' && bodyLikeNoteSegments)?bodyLikeNoteSegments.length:undefined, wasChanged: (typeof reconstructedText!=='undefined' && typeof sourceText!=='undefined')?(reconstructedText!==sourceText):undefined});
                 return payload;
             }
 
@@ -17498,7 +17893,7 @@ ${textToProcess}`;
                 console.info('[夹注纠序] 未能可靠区分正文列，保留 OCR 原始结果', {
                     engine: engineLabel, bodyGlyphs: bodyGlyphs.length, smallGlyphs: smallGlyphs.length,
                     columnWidth: Number(columnWidth.toFixed(1)), bodyCharHeight: Number(bodyCharHeight.toFixed(1))
-                });
+                }); __mikeJiazhuDiag(' 未能可靠区分正文列，保留 OCR 原始结果', {engine: String(engineLabel||''), boxes: geometryResults.length, noteSegments: (typeof noteSegments!=='undefined' && noteSegments)?noteSegments.length:undefined, pairedNotes: (typeof pairedPairCount!=='undefined')?pairedPairCount:undefined, singleNotes: (typeof singleNoteCount!=='undefined')?singleNoteCount:undefined, protectedBody: (typeof bodyLikeNoteSegments!=='undefined' && bodyLikeNoteSegments)?bodyLikeNoteSegments.length:undefined, wasChanged: (typeof reconstructedText!=='undefined' && typeof sourceText!=='undefined')?(reconstructedText!==sourceText):undefined});
                 return payload;
             }
 
@@ -17749,7 +18144,7 @@ ${textToProcess}`;
                 });
                 if (text) outputParts.push(text);
             });
-            if (!outputParts.length) return payload;
+            if (!outputParts.length) { __mikeJiazhuDiag(' 输出列为空，原样返回', {engine: String(engineLabel||''), boxes: (payload.results||[]).length, noteSegments: (typeof noteSegments!=='undefined'&&noteSegments)?noteSegments.length:undefined, pairedNotes: (typeof pairedPairCount!=='undefined')?pairedPairCount:undefined}); return payload; }
 
             var reconstructedText = outputParts.join('\n');
             if (reconstructedText === sourceText && !marginNotes.length) {
@@ -17760,7 +18155,7 @@ ${textToProcess}`;
                     protectedBodySegments: bodyLikeNoteSegments.length,
                     columnWidth: Number(columnWidth.toFixed(1)),
                     columnPitch: Number(columnPitch.toFixed(1))
-                });
+                }); __mikeJiazhuDiag(' 几何重建未改变原文', {engine: String(engineLabel||''), boxes: geometryResults.length, noteSegments: (typeof noteSegments!=='undefined' && noteSegments)?noteSegments.length:undefined, pairedNotes: (typeof pairedPairCount!=='undefined')?pairedPairCount:undefined, singleNotes: (typeof singleNoteCount!=='undefined')?singleNoteCount:undefined, protectedBody: (typeof bodyLikeNoteSegments!=='undefined' && bodyLikeNoteSegments)?bodyLikeNoteSegments.length:undefined, wasChanged: (typeof reconstructedText!=='undefined' && typeof sourceText!=='undefined')?(reconstructedText!==sourceText):undefined});
             } else {
                 console.info('[夹注纠序] ' + String(engineLabel || 'OCR') + ' 已按栏距、夹注纵向区段重建', {
                     source: geometrySource, columns: outputColumns.length, noteSegments: noteSegments.length,
@@ -17771,7 +18166,7 @@ ${textToProcess}`;
                     marginNotes: marginNotes.length,
                     narrowFramesAsBody: candidateNoteSegments.length - pairedSegments.size,
                     reconstructedChars: Array.from(reconstructedText.replace(/\s/g, '')).length
-                });
+                }); __mikeJiazhuDiag(' ' + String(engineLabel || 'OCR') + ' 已按栏距、夹注纵向区段重建', {engine: String(engineLabel||''), boxes: geometryResults.length, noteSegments: (typeof noteSegments!=='undefined' && noteSegments)?noteSegments.length:undefined, pairedNotes: (typeof pairedPairCount!=='undefined')?pairedPairCount:undefined, singleNotes: (typeof singleNoteCount!=='undefined')?singleNoteCount:undefined, protectedBody: (typeof bodyLikeNoteSegments!=='undefined' && bodyLikeNoteSegments)?bodyLikeNoteSegments.length:undefined, wasChanged: (typeof reconstructedText!=='undefined' && typeof sourceText!=='undefined')?(reconstructedText!==sourceText):undefined});
             }
             var correctedPayload = Object.assign({}, payload, {
                 text: reconstructedText,
@@ -17818,7 +18213,7 @@ ${textToProcess}`;
                         if (outerController.signal.aborted) controller.abort();
                         else outerController.signal.addEventListener('abort', relayAbort, { once: true });
                     }
-                    var isV2Mdl = version === 'PaddleOCR-VL-1.8' || version === 'PaddleOCR-VL-1.6' || version === 'PP-OCRv6' || version === 'PP-OCRv6 (本地)';
+                    var isV2Mdl = isPaddleVlFamilyModel(version) || version === 'PP-OCRv6' || version === 'PP-OCRv6 (本地)';
                     const timeoutMs = isLocalPpOcrV6 ? (localProfile === 'fast' ? 45000 : (localProfile === 'balanced' ? 125000 : 145000)) : (isV2Mdl ? 180000 : 25000);
                     timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
                     const clientRequestId = operationId + '-' + Math.random().toString(36).slice(2, 6);
@@ -17883,7 +18278,7 @@ ${textToProcess}`;
             }
 
             // 检测 V2 API (job-based) — 路由到专用函数
-            var isV2Model = version === 'PaddleOCR-VL-1.8' || version === 'PaddleOCR-VL-1.6' || version === 'PP-OCRv6';
+            var isV2Model = isPaddleVlFamilyModel(version) || version === 'PP-OCRv6';
             if ((apiUrl && apiUrl.includes('/api/v2/ocr/jobs')) || isV2Model) {
                 var v2Url = apiUrl && apiUrl.includes('/api/v2/ocr/jobs') ? apiUrl : 'https://paddleocr.aistudio-app.com/api/v2/ocr/jobs';
                 // V2优先走代理（避免浏览器CORS拦截）
@@ -18113,23 +18508,7 @@ ${textToProcess}`;
 ;
 
 
-        function collectPpOcrV2FineResults(res) {
-            const items = [], seen = new Set();
-            const sources = [];
-            if (res && Array.isArray(res.ocrResults)) res.ocrResults.forEach(o => { if (o && o.prunedResult) sources.push(o.prunedResult); });
-            if (res && res.prunedResult) sources.push(res.prunedResult);
-            sources.forEach(pr => {
-                const texts = Array.isArray(pr.rec_texts) ? pr.rec_texts : [];
-                const boxes = Array.isArray(pr.rec_polys) ? pr.rec_polys : (Array.isArray(pr.dt_polys) ? pr.dt_polys : (Array.isArray(pr.rec_boxes) ? pr.rec_boxes : []));
-                for (let i = 0; i < texts.length && i < boxes.length; i++) {
-                    const text = String(texts[i] || '').trim();
-                    const location = ppOcrV2Box(boxes[i]);
-                    if (!text || !location) continue;
-                    const key = text + '|' + location.left + '|' + location.top + '|' + location.width + '|' + location.height;
-                    if (seen.has(key)) continue; seen.add(key);
-                    items.push({ text, location });
-                }
-            });
+        function sortPpOcrV2FineItems(items) {
             if (!items.length) return items;
             // 古籍逐字框通常近方形，1.2 会把竖排页误判成横排，
             // 后续 PDF 导出便无法把同列字框合为连续文字流。
@@ -18154,6 +18533,70 @@ ${textToProcess}`;
             }
             if (typeof ocrState !== 'undefined' && ocrState) ocrState.textOrientation = vertical ? 'vertical' : 'horizontal';
             return items;
+        }
+;
+
+        function ppOcrV2Polygon(raw) {
+            if (!Array.isArray(raw) || !raw.length || !Array.isArray(raw[0])) return null;
+            const poly = raw
+                .filter(p => Array.isArray(p) && p.length >= 2 && Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1])))
+                .map(p => [Number(p[0]), Number(p[1])]);
+            return poly.length >= 3 ? poly : null;
+        }
+;
+
+        function collectPpOcrV2FineResults(res) {
+            const items = [], seen = new Set();
+            const sources = [];
+            if (res && Array.isArray(res.ocrResults)) res.ocrResults.forEach(o => { if (o && o.prunedResult) sources.push(o.prunedResult); });
+            if (res && res.prunedResult) sources.push(res.prunedResult);
+            sources.forEach(pr => {
+                const texts = Array.isArray(pr.rec_texts) ? pr.rec_texts : [];
+                const boxes = Array.isArray(pr.rec_polys) ? pr.rec_polys : (Array.isArray(pr.dt_polys) ? pr.dt_polys : (Array.isArray(pr.rec_boxes) ? pr.rec_boxes : []));
+                for (let i = 0; i < texts.length && i < boxes.length; i++) {
+                    const text = String(texts[i] || '').trim();
+                    const location = ppOcrV2Box(boxes[i]);
+                    if (!text || !location) continue;
+                    const key = text + '|' + location.left + '|' + location.top + '|' + location.width + '|' + location.height;
+                    if (seen.has(key)) continue; seen.add(key);
+                    const item = { text, location };
+                    const polygon = ppOcrV2Polygon(boxes[i]);
+                    if (polygon) item.polygon = polygon;
+                    items.push(item);
+                }
+            });
+            return sortPpOcrV2FineItems(items);
+        }
+;
+
+        // PaddleOCR-VL Spotting: prunedResult.spotting_res.rec_texts / rec_polys。
+        // 保留四点 polygon；location 仅作为兼容旧高亮/PDF 路径的外接矩形。
+        function collectPpV2SpottingResults(res) {
+            const items = [], seen = new Set();
+            const sources = [];
+            if (!res) return items;
+            if (res.prunedResult) sources.push(res.prunedResult);
+            if (res.spotting_res) sources.push(res.spotting_res);
+            if (res.prunedResult && res.prunedResult.spotting_res) sources.push(res.prunedResult.spotting_res);
+            sources.forEach(src => {
+                const sp = src.spotting_res || src;
+                const texts = Array.isArray(sp.rec_texts) ? sp.rec_texts : [];
+                const boxes = Array.isArray(sp.rec_polys) ? sp.rec_polys
+                    : (Array.isArray(sp.dt_polys) ? sp.dt_polys : (Array.isArray(sp.rec_boxes) ? sp.rec_boxes : []));
+                for (let i = 0; i < texts.length && i < boxes.length; i++) {
+                    const text = String(texts[i] || '').trim();
+                    const location = ppOcrV2Box(boxes[i]);
+                    if (!text || !location) continue;
+                    location.source = 'paddle_v2_spotting';
+                    const key = text + '|' + location.left + '|' + location.top + '|' + location.width + '|' + location.height;
+                    if (seen.has(key)) continue; seen.add(key);
+                    const item = { text, location };
+                    const polygon = ppOcrV2Polygon(boxes[i]);
+                    if (polygon) item.polygon = polygon;
+                    items.push(item);
+                }
+            });
+            return sortPpOcrV2FineItems(items);
         }
 ;
 
@@ -18211,13 +18654,18 @@ ${textToProcess}`;
                 if (!imageMime.startsWith('image/')) imageMime = 'image/png';
                 const blob = new Blob([ab], { type: imageMime });
 
-                const cleanToken = token.trim();
+                // Token 两侧可能带了复制时粘上的引号（后端路径会 strip，前端这里必须同步清洗，
+                // 否则会发出 `Bearer "xxx"`，服务端直接 401）。
+                const cleanToken = String(token == null ? '' : token).trim().replace(/^["']+|["']+$/g, '');
                 // 兼容旧版 "token xxx" 前缀：V2 API 必须用 "bearer" 格式
                 let bareToken = cleanToken;
                 if (bareToken.toLowerCase().startsWith('token ')) bareToken = bareToken.substring(6).trim();
                 if (bareToken.toLowerCase().startsWith('bearer ')) bareToken = bareToken.substring(7).trim();
+                if (!bareToken) {
+                    throw new Error('PaddleOCR Access Token 为空。请在「设置 → OCR API」中填写有效的 Bearer Token 并保存后重试。');
+                }
                 const authHeader = `Bearer ${bareToken}`;
-                console.log(`[PaddleOCR V2] model=${modelName}, url=${apiUrl}, token=Bearer ${bareToken.substring(0, 8)}...`);
+                console.log(`[PaddleOCR V2] model=${modelName}(req=${paddleV2RequestModel(modelName)}), url=${apiUrl}, token=Bearer ${bareToken.substring(0, 8)}...`);
 
                 async function waitForQueueRetry(delayMs) {
                     await new Promise((resolve, reject) => {
@@ -18247,14 +18695,11 @@ ${textToProcess}`;
                 for (let submitAttempt = 0; submitAttempt <= maxQueueRetries; submitAttempt++) {
                     const formData = new FormData();
                     formData.append('file', blob, 'image.' + imageExt);
-                    formData.append('model', modelName);
+                    formData.append('model', paddleV2RequestModel(modelName));
                     // 古籍 OCR 不需要自动旋转/矫正；关闭这些预处理与批量 OCR
                     // 的在线 Paddle 请求保持一致，减少额外推理耗时。
-                    formData.append('optionalPayload', JSON.stringify({
-                        useDocOrientationClassify: false,
-                        useDocUnwarping: false,
-                        useChartRecognition: false
-                    }));
+                    // VL 行级坐标模式：关闭版面检测并指定 promptLabel=spotting。
+                    formData.append('optionalPayload', JSON.stringify(paddleV2OptionalPayloadFor(modelName)));
 
                     updateOcrProgress(15, submitAttempt === 0
                         ? '正在提交识别任务...'
@@ -18288,9 +18733,9 @@ ${textToProcess}`;
                     }
                     let hint = '';
                     if (jobResponse.status === 401) {
-                        hint = '\n提示：401 Unauthorized 表示 PaddleOCR V2 没有接受当前 Bearer Token。请检查：\n1. 设置中的 PaddleOCR Access Token 是否完整、未复制引号或多余空格\n2. Token 是否过期或已被撤销\n3. 当前账号是否已开通/授权 ' + modelName + '\n4. 若刚换过 Token，请重新保存设置后再识别';
+                        hint = '\n提示：401 是服务端拒绝了 Bearer Token，与是否选择 Spotting 无关（该模式提交的仍是 ' + paddleV2RequestModel(modelName) + '，无需单独授权）。请按顺序排查：\n1. 先把引擎切回对应的普通 ' + paddleV2RequestModel(modelName) + ' 跑同一张图；若同样 401，即为 Token 本身失效，与本次改动无关\n2. 重新从 AI Studio 复制完整 Token，确认没有引号、换行或多余空格，保存设置后再试\n3. 若普通模型正常而仅 Spotting 失败，请保留控制台日志（含 req= 模型名和 optionalPayload）反馈';
                     } else if (jobResponse.status === 403) {
-                        hint = '\n提示：403 错误通常表示 Token 无权访问该模型。请检查：\n1. Token 是否正确且未过期\n2. 是否在百度 AI Studio 中授权了 ' + modelName + '\n3. 当前网络是否能连接百度 AI Studio';
+                        hint = '\n提示：403 表示 Token 无权访问 ' + paddleV2RequestModel(modelName) + '。请检查：\n1. Token 是否正确且未过期\n2. 是否在百度 AI Studio 中授权了该模型\n3. 当前网络是否能连接百度 AI Studio';
                     }
                     throw new Error(`Paddle OCR V2 任务提交失败: HTTP ${jobResponse.status}${errorText ? ' - ' + errorText.substring(0, 200) : ''}${hint}`);
                 }
@@ -18377,13 +18822,25 @@ ${textToProcess}`;
                             console.warn(`[PaddleOCR V2] 行无 result 字段:`, Object.keys(parsed));
                             continue;
                         }
-                        const ppV2PageFineResults = modelName === 'PP-OCRv6' ? collectPpOcrV2FineResults(result) : [];
+                        let ppV2PageFineResults = [];
+                        const useSpottingCoords = isPaddleVlSpottingModel(modelName);
+                        if (useSpottingCoords) {
+                            for (const res of (result.layoutParsingResults || [])) {
+                                const p = res.prunedResult || {};
+                                const rw = Number(p.width), rh = Number(p.height);
+                                if (rw > 0 && rh > 0) responseCoordinateSize = { w: rw, h: rh };
+                                ppV2PageFineResults.push(...collectPpV2SpottingResults(res));
+                            }
+                            if (ppV2PageFineResults.length) ppV2PageFineResults = sortPpOcrV2FineItems(ppV2PageFineResults);
+                        } else if (modelName === 'PP-OCRv6') {
+                            ppV2PageFineResults = collectPpOcrV2FineResults(result);
+                        }
                         if (ppV2PageFineResults.length > 0) {
                             const ppV2PageText = ppV2PageFineResults.map(item => item.text).join('\n');
                             text += (text ? '\n\n' : '') + ppV2PageText;
                             results.push(...ppV2PageFineResults);
                             _hasBlockResults = true;
-                            console.log('[PaddleOCR V2] PP-OCRv6 顶层 result.ocrResults 精细坐标:', ppV2PageFineResults.length);
+                            console.log('[PaddleOCR V2] 行级精细坐标:', ppV2PageFineResults.length, useSpottingCoords ? '(Spotting)' : '(PP-OCRv6)');
                             continue;
                         }
                         if (!result.layoutParsingResults) {
@@ -19807,7 +20264,7 @@ ${textToProcess}`;
             const editor = document.getElementById('ocrResultEditor');
             if (!editor) return;
             const s = window.getComputedStyle(editor);
-            let currentSize = parseInt(s.fontSize) || 14;
+            let currentSize = parseInt(s.fontSize) || 16;
             let newSize = currentSize + d;
             if (newSize < 8) newSize = 8;
             if (newSize > 48) newSize = 48;
@@ -19962,7 +20419,7 @@ ${textToProcess}`;
             if (!input || !editor) return;
             
             let newSize = parseInt(input.value);
-            if (isNaN(newSize)) newSize = 14;
+            if (isNaN(newSize)) newSize = 16;
             if (newSize < 8) newSize = 8;
             if (newSize > 48) newSize = 48;
             
@@ -20006,8 +20463,22 @@ ${textToProcess}`;
             const editor = document.getElementById('ocrResultEditor');
             if (input && editor) {
                  const s = window.getComputedStyle(editor);
-                 let currentSize = parseInt(s.fontSize) || 14;
+                 let currentSize = parseInt(s.fontSize) || 16;
                  input.value = currentSize;
+            }
+
+            // Ctrl + 鼠标滚轮缩放 OCR 结果显示区字号。
+            // 复用 changeOcrFontSize，与 A+/A- 按钮共用同一范围限制(8~48px)和输入框同步。
+            // passive:false 才能 preventDefault，避免 WebView 把 Ctrl+滚轮当成整页缩放，
+            // 同时阻止外层滚动容器随之滚动；普通滚轮不干预，保留原生滚动。
+            if (editor && !editor.dataset.ctrlWheelFontBound) {
+                editor.dataset.ctrlWheelFontBound = '1';
+                editor.addEventListener('wheel', function(e) {
+                    if (!e.ctrlKey) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    changeOcrFontSize(e.deltaY < 0 ? 1 : -1);
+                }, { passive: false });
             }
         }
 ;

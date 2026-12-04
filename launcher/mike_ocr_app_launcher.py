@@ -3,7 +3,7 @@
 
 The main executable deliberately does not import Paddle. It serves the
 single-page UI and starts the optional PP-OCRv6 runtime from the per-user
-``MikeOCR\OCR_extension`` folder or a portable sidecar. This keeps the reader
+``MikeOCR\\OCR_extension`` folder or a portable sidecar. This keeps the reader
 small while preserving the existing localhost:8082 OCR contract.
 """
 
@@ -17,6 +17,7 @@ import multiprocessing
 import os
 import re
 import secrets
+import socket
 import subprocess
 import socketserver
 import sys
@@ -271,13 +272,39 @@ def _url_for_document(url: str, ticket: dict) -> str:
     return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
 
 
+def _reader_http_alive() -> bool:
+    """Quick liveness probe: does any known reader HTTP origin accept connections?"""
+    candidates = []
+    saved = _saved_http_port()
+    if saved:
+        candidates.append(saved)
+    candidates.extend((base_launcher.PORT_HTTP, PORT_HTTP))
+    seen = set()
+    for port in candidates:
+        try:
+            port = int(port)
+        except (TypeError, ValueError):
+            continue
+        if port in seen or not 1024 <= port <= 65535:
+            continue
+        seen.add(port)
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.4):
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def _request_reader_window(url: str, paths: list[str] | None = None, timeout: float = 12.0) -> tuple[bool, str]:
     """Ask the active pywebview host to open another native reader window."""
     if not _valid_reader_url(url):
         return False, "阅读器窗口地址无效，请重新启动软件后再试。"
-    deadline = time.monotonic() + 15.0
+    deadline = time.monotonic() + 45.0
     state_path = _reader_host_state_path()
     state = None
+    first_missing = time.monotonic()
+    last_probe = 0.0
     while time.monotonic() < deadline:
         try:
             with state_path.open("r", encoding="utf-8") as source:
@@ -287,6 +314,15 @@ def _request_reader_window(url: str, paths: list[str] | None = None, timeout: fl
                 break
         except (OSError, ValueError, TypeError):
             pass
+        now = time.monotonic()
+        # A healthy reader binds its HTTP port long before publishing the
+        # coordinator state. If neither appears shortly after the wait began,
+        # the previous holder is shutting down; fail fast so the caller can
+        # take over as the primary instance instead of stalling.
+        if now - first_missing > 6.0 and now - last_probe >= 2.0:
+            last_probe = now
+            if not _reader_http_alive():
+                return False, "阅读器已退出，正在重新启动，请稍后再试。"
         time.sleep(0.2)
     if state is None:
         return False, "阅读器正在启动或无法连接，请稍后再试。"
@@ -678,6 +714,28 @@ def _decode_online_log_bytes(raw):
     return ''.join(chunks).replace('\ufeff', '')
 
 
+_ONLINE_LOG_SESSION_MODULE = None
+
+
+def _runtime_log_session_api():
+    """Lazily load the shared runtime-log session helpers from ocr_server.
+
+    The online-only compatibility server must expose the same per-run session
+    endpoints as the full OCR server, otherwise the reader sees append-only
+    all-day logs and the history panel returns 400. Importing is deferred so a
+    broken history store never prevents the reader from starting.
+    """
+    global _ONLINE_LOG_SESSION_MODULE
+    if _ONLINE_LOG_SESSION_MODULE is None:
+        try:
+            from guji_ocr.services import ocr_server as _ocr
+            _ONLINE_LOG_SESSION_MODULE = _ocr
+        except Exception as exc:
+            base_launcher.log(f"[运行日志] 会话模块加载失败：{type(exc).__name__}: {exc}")
+            _ONLINE_LOG_SESSION_MODULE = False
+    return _ONLINE_LOG_SESSION_MODULE or None
+
+
 def _online_only_log_text(client_log: str = '') -> str:
     sections = []
     for label, raw_path in (
@@ -742,10 +800,27 @@ class _OnlineOnlyOCRHandler(http.server.BaseHTTPRequestHandler):
         elif route == '/api/runtime-capabilities':
             self._send_json(200, {'localOcrAvailable': False, 'edition': 'split-online-only'})
         elif route == '/api/runtime-logs':
+            api = _runtime_log_session_api()
+            if api is not None:
+                try:
+                    result = api._snapshot_runtime_log_session('')
+                    session = api._RUNTIME_LOG_SESSION or {}
+                    result['sessionId'] = session.get('id')
+                    result['startedAt'] = session.get('startedAt')
+                    self._send_json(200, result)
+                    return
+                except Exception as exc:
+                    base_launcher.log(f"[运行日志] 本次会话读取失败：{type(exc).__name__}: {exc}")
             text = _online_only_log_text()
             self._send_json(200, {'text': text, 'hasErrors': False, 'errorCount': 0,
                                   'sources': ['split-main-online-only'],
                                   'projectDirectory': str(_application_root())})
+        elif route == '/api/runtime-logs/history':
+            self._online_runtime_log_history_index()
+        elif route == '/api/runtime-logs/history/session':
+            self._online_runtime_log_history_session()
+        elif route == '/api/runtime-logs/history/day':
+            self._online_runtime_log_history_day()
         else:
             self._proxy('GET')
 
@@ -861,8 +936,86 @@ class _OnlineOnlyOCRHandler(http.server.BaseHTTPRequestHandler):
             detail = str(reason) if reason else type(exc).__name__
             self._send_json(502, {'error': f'MinerU OSS upload failed: {detail[:240]}'})
 
+    def _online_runtime_log_history_index(self):
+        api = _runtime_log_session_api()
+        if api is None:
+            self._send_json(200, {'previous': None, 'sessions': [], 'days': []})
+            return
+        try:
+            self._send_json(200, api._runtime_log_history_index())
+        except Exception as exc:
+            self._send_json(500, {'error': f'无法读取运行日志历史：{type(exc).__name__}: {exc}'})
+
+    def _online_runtime_log_history_session(self):
+        api = _runtime_log_session_api()
+        if api is None:
+            self._send_json(404, {'error': '运行日志历史不可用'})
+            return
+        try:
+            session_id = dict(parse_qsl(urlsplit(self.path).query)).get('id', '')
+            session = api._load_runtime_log_session(session_id)
+            if session.get('status') == 'active':
+                self._send_json(409, {'error': '当前运行日志请从“本次运行”查看'})
+                return
+            self._send_json(200, {
+                **api._runtime_log_session_summary(session),
+                'text': str(session.get('text') or ''),
+            })
+        except FileNotFoundError:
+            self._send_json(404, {'error': '未找到这次运行日志'})
+        except Exception as exc:
+            self._send_json(400, {'error': f'无法读取这次运行日志：{type(exc).__name__}: {exc}'})
+
+    def _online_runtime_log_history_day(self):
+        api = _runtime_log_session_api()
+        if api is None:
+            self._send_json(404, {'error': '这一天没有已保存的运行日志'})
+            return
+        try:
+            day = dict(parse_qsl(urlsplit(self.path).query)).get('date', '')
+            if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', day):
+                raise ValueError('日期格式无效')
+            sessions = [s for s in api._list_runtime_log_sessions(include_text=True)
+                        if str(s.get('startedAt') or '')[:10] == day]
+            if not sessions:
+                self._send_json(404, {'error': '这一天没有已保存的运行日志'})
+                return
+            sections = []
+            for session in reversed(sessions):
+                sections.extend([
+                    f"\n{'=' * 16} 运行于 {session.get('startedAt', '未知时间')} {'=' * 16}",
+                    str(session.get('text') or ''),
+                ])
+            text = f'米壳OCR古籍智能整理系统 {day} 运行日志\n' + '\n'.join(sections).strip() + '\n'
+            self._send_json(200, {
+                'date': day, 'count': len(sessions), 'text': text,
+                'hasErrors': any(bool(s.get('hasErrors')) for s in sessions),
+                'errorCount': sum(int(s.get('errorCount') or 0) for s in sessions),
+            })
+        except Exception as exc:
+            self._send_json(400, {'error': f'无法读取日期日志：{type(exc).__name__}: {exc}'})
+
     def do_POST(self):
         route = self.path.split('?', 1)[0]
+        if route == '/api/runtime-logs/session-snapshot':
+            api = _runtime_log_session_api()
+            if api is None:
+                self._send_json(200, {'saved': False, 'error': '会话不可用'})
+                return
+            try:
+                length = int(self.headers.get('Content-Length', '0'))
+                body = self.rfile.read(length) if length else b'{}'
+                data = json.loads(body.decode('utf-8')) if body else {}
+                result = api._snapshot_runtime_log_session(
+                    str(data.get('clientLog') or ''), str(data.get('clientInfoLog') or '')
+                )
+                self._send_json(200, {
+                    'saved': True, 'sessionId': (api._RUNTIME_LOG_SESSION or {}).get('id'),
+                    'updatedAt': result.get('generatedAt'),
+                })
+            except Exception as exc:
+                self._send_json(500, {'saved': False, 'error': f'运行日志归档失败：{type(exc).__name__}: {exc}'})
+            return
         if route == '/api/paddle-ocr':
             self._send_json(503, {'error': '此版本未包含本地OCR组件，请选择在线OCR模型',
                                   'code': 'LOCAL_OCR_UNAVAILABLE'})
@@ -873,8 +1026,10 @@ class _OnlineOnlyOCRHandler(http.server.BaseHTTPRequestHandler):
                 body = self.rfile.read(length) if length else b'{}'
                 data = json.loads(body.decode('utf-8')) if body else {}
                 client_log = str(data.get('clientLog') or '')
+                client_info_log = str(data.get('clientInfoLog') or '')
             except Exception:
                 client_log = ''
+                client_info_log = ''
             output_dir = _application_root()
             stamp = time.strftime('%Y%m%d-%H%M%S')
             target = output_dir / f'米壳OCR运行日志_{stamp}.txt'
@@ -882,7 +1037,15 @@ class _OnlineOnlyOCRHandler(http.server.BaseHTTPRequestHandler):
             while target.exists():
                 target = output_dir / f'米壳OCR运行日志_{stamp}_{counter}.txt'
                 counter += 1
-            target.write_text(_online_only_log_text(client_log), encoding='utf-8-sig')
+            api = _runtime_log_session_api()
+            if api is not None:
+                try:
+                    export_text = api._snapshot_runtime_log_session(client_log, client_info_log).get('text') or ''
+                except Exception:
+                    export_text = _online_only_log_text(client_log)
+            else:
+                export_text = _online_only_log_text(client_log)
+            target.write_text(export_text, encoding='utf-8-sig')
             self._send_json(200, {'exported': True, 'fileName': target.name, 'path': str(target)})
             return
         if route == '/upload':
@@ -894,6 +1057,68 @@ class _OnlineOnlyOCRHandler(http.server.BaseHTTPRequestHandler):
         self._proxy('PUT')
 
     def do_DELETE(self):
+        route = self.path.split('?', 1)[0]
+        api = _runtime_log_session_api()
+        if route == '/api/runtime-logs/history/session':
+            if api is None:
+                self._send_json(400, {'error': '运行日志历史不可用'})
+                return
+            try:
+                session_id = dict(parse_qsl(urlsplit(self.path).query)).get('id', '')
+                if not re.fullmatch(r'[a-f0-9]{32}', session_id):
+                    raise ValueError('运行记录编号无效')
+                if session_id == str((api._RUNTIME_LOG_SESSION or {}).get('id') or ''):
+                    self._send_json(409, {'error': '当前运行日志不能单独删除'})
+                    return
+                with api._RUNTIME_LOG_HISTORY_LOCK:
+                    api._delete_runtime_log_session(session_id)
+                self._send_json(200, {'deleted': 1, 'id': session_id})
+            except Exception as exc:
+                self._send_json(400, {'error': f'删除这次运行日志失败：{type(exc).__name__}: {exc}'})
+            return
+        if route == '/api/runtime-logs/history/day':
+            if api is None:
+                self._send_json(400, {'error': '运行日志历史不可用'})
+                return
+            try:
+                day = dict(parse_qsl(urlsplit(self.path).query)).get('date', '')
+                if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', day):
+                    raise ValueError('日期格式无效')
+                deleted = 0
+                with api._RUNTIME_LOG_HISTORY_LOCK:
+                    for session in api._list_runtime_log_sessions():
+                        if str(session.get('startedAt') or '')[:10] != day:
+                            continue
+                        api._delete_runtime_log_session(session.get('id'))
+                        deleted += 1
+                self._send_json(200, {'deleted': deleted, 'date': day})
+            except Exception as exc:
+                self._send_json(400, {'error': f'删除日期日志失败：{type(exc).__name__}: {exc}'})
+            return
+        if route == '/api/runtime-logs/history/all':
+            if api is None:
+                self._send_json(400, {'error': '运行日志历史不可用'})
+                return
+            try:
+                active = api._RUNTIME_LOG_SESSION
+                active_id = (active or {}).get('id')
+                deleted = 0
+                with api._RUNTIME_LOG_HISTORY_LOCK:
+                    for session in api._list_runtime_log_sessions(include_active=True):
+                        if session.get('id') == active_id:
+                            continue
+                        api._delete_runtime_log_session(session.get('id'))
+                        deleted += 1
+                    offsets = api._capture_current_runtime_log_offsets()
+                    if active:
+                        api._RUNTIME_LOG_START_OFFSETS = offsets
+                        active.update({'text': '', 'clientLog': '', 'logOffsets': offsets,
+                                       'hasErrors': False, 'errorCount': 0})
+                        api._save_runtime_log_session(active)
+                self._send_json(200, {'deleted': deleted, 'currentCleared': bool(active_id)})
+            except Exception as exc:
+                self._send_json(500, {'error': f'清空历史运行日志失败：{type(exc).__name__}: {exc}'})
+            return
         self._proxy('DELETE')
 
     def do_HEAD(self):
@@ -917,6 +1142,21 @@ def _start_online_only_ocr_service():
     os.environ['MIKE_OCR_NO_LOCAL'] = '1'
     base_launcher.NO_LOCAL_OCR = True
     import threading
+
+    # Start a fresh per-run log session so the reader shows only this launch,
+    # matching the full OCR server's behaviour. Offsets were captured in main()
+    # before any logging began. This touches the runtime-log history store and
+    # historically delayed the first window by seconds; run it in the
+    # background so the reader window opens immediately.
+    def _begin_log_session():
+        session_api = _runtime_log_session_api()
+        if session_api is not None:
+            try:
+                session_api.begin_runtime_log_session()
+            except Exception as exc:
+                base_launcher.log(f"[运行日志] 在线模式会话初始化失败：{type(exc).__name__}: {exc}")
+
+    threading.Thread(target=_begin_log_session, daemon=True, name="mike-log-session").start()
 
     def run_server():
         try:
@@ -1204,7 +1444,7 @@ def _open_reader_window(url: str, on_loaded=None, host_mutex=None) -> None:
         )
         coordinator_thread.start()
 
-        def publish_coordinator_state(*args):
+        def publish_state():
             nonlocal coordinator_state
             state_path = _reader_host_state_path()
             coordinator_state = {
@@ -1227,11 +1467,21 @@ def _open_reader_window(url: str, on_loaded=None, host_mutex=None) -> None:
                 )
             except OSError as exc:
                 base_launcher.log(f"[WINDOW] could not publish window coordinator: {exc}")
+
+        def publish_coordinator_state(*args):
+            publish_state()
             if callable(on_loaded):
                 try:
                     on_loaded()
                 except Exception as exc:
                     base_launcher.log(f"[WINDOW] loaded callback failed: {exc}")
+
+        # Publish before webview.start: the coordinator HTTP server is already
+        # listening, so a second launch can hand off immediately during cold
+        # starts. pywebview queues create_window() calls made before start(),
+        # so a /open arriving now still opens its window once the GUI loop
+        # begins instead of failing with "reader is starting".
+        publish_state()
 
         main_window.events.loaded += publish_coordinator_state
 
@@ -1313,6 +1563,13 @@ def _select_pythonnet_runtime() -> None:
 def main() -> int:
     global PORT_HTTP, PORT_OCR
     multiprocessing.freeze_support()
+    # Capture append-only log byte offsets before bootstrap writes anything.
+    # Both the full OCR server and the online-only compatibility service use
+    # these to scope the current run's log to this launch only.
+    try:
+        base_launcher._capture_runtime_log_run_offsets()
+    except Exception as exc:
+        base_launcher.log(f"[运行日志] 捕获日志起点失败：{type(exc).__name__}: {exc}")
     base_launcher.bootstrap_runtime_stdio()
     base_launcher.install_process_tree_cleanup_job()
 
@@ -1364,7 +1621,23 @@ def main() -> int:
         base_launcher.log(
             f"[SINGLE-INSTANCE] opening {len(documents) or 'a blank'} additional reader window(s)"
         )
-        return 0 if _handoff_to_existing_reader(documents) else 4
+        if _handoff_to_existing_reader(documents):
+            return 0
+        # The previous holder may be shutting down right now: its coordinator
+        # state file is already gone while the mutex lingers until process
+        # exit. Wait briefly for the mutex to be released, then start as the
+        # primary instance instead of showing an error dialog.
+        base_launcher.log("[SINGLE-INSTANCE] handoff failed; retrying primary acquisition")
+        retry_deadline = time.monotonic() + 20.0
+        acquired = False
+        while time.monotonic() < retry_deadline:
+            if _acquire_single_instance():
+                acquired = True
+                break
+            time.sleep(0.5)
+        if not acquired:
+            _show_reader_notice("无法确认阅读器窗口状态，请稍后重新打开。")
+            return 4
 
     # Reserve the native window host before touching shared service ports. A
     # later launch must hand off to this process instead of restarting services

@@ -1,4 +1,4 @@
-"""V7.7 desktop OCR commands. Settings contain engine identifiers, never keys."""
+"""V7.8 desktop OCR commands. Settings contain engine identifiers, never keys."""
 from __future__ import annotations
 
 import base64
@@ -781,9 +781,13 @@ class QuickService:
             except Exception:
                 self.result_window = self.result_api = None
         api = ResultApi(self, text, elapsed, warning, screenshot, engine_name, pending)
-        result_url = self.reader_url.rsplit('/', 1)[0]
+        # 静态根是 guji_ocr/，主页面在 /reader/ 子路径下；结果页必须用站点根 URL，
+        # 否则会拼出 /reader/quick_ocr/... 而 404。
+        from urllib.parse import urlsplit as _urlsplit
+        _parts = _urlsplit(self.reader_url)
+        result_url = f'{_parts.scheme}://{_parts.netloc}'
         popup = webview.create_window('米壳截图OCR结果', url=result_url + '/quick_ocr/quick_ocr_result.html',
-                                     width=780, height=540, min_size=(420, 280),
+                                     width=704, height=540, min_size=(420, 280),
                                      text_select=True, js_api=api, background_color='#ffffff')
         api._window = popup
         self.result_window, self.result_api = popup, api
@@ -1102,7 +1106,7 @@ class QuickService:
             logo_path = icon_root / 'mike_logo.ico'
             logo = Icon(str(logo_path)) if logo_path.is_file() else None
             tray.Icon = logo if logo is not None else SystemIcons.Application
-            tray.Text = '米壳OCR古籍智能整理系统 V7.7'
+            tray.Text = '米壳OCR古籍智能整理系统 V7.8'
             menu = ContextMenuStrip()
             menu.Renderer = create_tray_menu_renderer()
             def restore(*args):
@@ -1204,12 +1208,12 @@ class ResultApi:
     def result_data(self):
         theme = ''
         try:
-            theme = self._service.window.evaluate_js("['theme-dark','theme-scholar','theme-print'].find(t=>document.body.classList.contains(t)||document.documentElement.classList.contains(t)) || ''")
+            theme = self._service.window.evaluate_js("['theme-dark','theme-scholar','theme-print','theme-qingjian'].find(t=>document.body.classList.contains(t)||document.documentElement.classList.contains(t)) || ''")
         except Exception:
             pass
         return {'text': self._text, 'elapsed': round(self._elapsed, 2), 'warning': self._warning,
                 'hasScreenshot': bool(self._screenshot), 'pending': self._pending,
-                'theme': theme if theme in ('theme-dark', 'theme-scholar') else '', 'engineName': self._engine_name}
+                'theme': theme if theme in ('theme-dark', 'theme-scholar', 'theme-qingjian') else '', 'engineName': self._engine_name}
 
     def result_screenshot(self):
         if not self._screenshot:
@@ -1501,6 +1505,26 @@ class QuickApi(WindowsSpeechApi):
     def quick_capture(self):
         return service().capture()
 
+    def quick_open_result_window(self):
+        worker = service()
+        if worker.result_window is not None and worker.result_api is not None:
+            # 已有结果窗口：仅唤起，不重置其中内容。
+            try:
+                worker.result_window.show()
+                worker.result_window.restore()
+            except Exception:
+                pass
+            return True
+        worker.show_result('', 0, '', None, '', pending=True)
+        api, popup = worker.result_api, worker.result_window
+        if api is not None and popup is not None:
+            api.update_result('', 0, '空白结果窗口，可直接粘贴或编辑文字。', None, '', False)
+            try:
+                popup.evaluate_js('window.mikeQuickResultLoad && window.mikeQuickResultLoad()')
+            except Exception:
+                pass
+        return True
+
 
 class AssistantPopupApi(QuickApi):
     def __init__(self, owner):
@@ -1508,7 +1532,7 @@ class AssistantPopupApi(QuickApi):
         self._owner = owner
 
     def assistant_data(self):
-        theme = self._owner.window.evaluate_js("['theme-dark','theme-scholar','theme-print'].find(t=>document.body.classList.contains(t)||document.documentElement.classList.contains(t)) || ''")
+        theme = self._owner.window.evaluate_js("['theme-dark','theme-scholar','theme-print','theme-qingjian'].find(t=>document.body.classList.contains(t)||document.documentElement.classList.contains(t)) || ''")
         return {'draft': self._owner.assistant_draft, 'theme': theme}
 
     def assistant_ready(self):
@@ -1583,6 +1607,6 @@ def forward_request(slot, path):
                 raise RuntimeError(payload.get('message', '右键OCR任务未受理'))
         return True
     except urllib.error.HTTPError as exc:
-        raise RuntimeError('当前运行的程序未受理右键OCR，请从托盘彻底退出旧版，再打开V7.7。') from exc
+        raise RuntimeError('当前运行的程序未受理右键OCR，请从托盘彻底退出旧版，再打开V7.8。') from exc
     except (OSError, ValueError, KeyError):
         return False

@@ -2348,8 +2348,8 @@
                 // 加载软件名称
                 loadSoftwareName();
                 // 加载保存的主题
-                var savedTheme = sGet('ocrTheme') || 'print';
-                if (savedTheme !== 'light' && savedTheme !== 'dark' && savedTheme !== 'scholar' && savedTheme !== 'print') savedTheme = 'print';
+                var savedTheme = sGet('ocrTheme') || 'qingjian';
+                if (savedTheme !== 'light' && savedTheme !== 'dark' && savedTheme !== 'scholar' && savedTheme !== 'print' && savedTheme !== 'qingjian') savedTheme = 'qingjian';
                 (function(theme) {
                     var p = document.getElementById('ocrToolPanel');
                     if (p) { p.classList.add('theme-' + theme); document.body.classList.add('theme-' + theme); }
@@ -2501,7 +2501,7 @@
         // 各OCR引擎/模型实测耗时映射（秒）
         var OCR_EXPECTED_SECONDS = {
             '百度OCR': 2, '看典 OCR': 16.5, '看典OCR-v2': 16.5, '看典-beta': 16.5, '看典-default': 16.5, '认字儿OCR': 20, 'mineru': 18, 'kandian beta': 16.5, 'kandian default': 16.5, 'kandian': 16.5, 'baidu': 2, 'renzier': 20, 'firered': 12, 'FireRed OCR': 12, 'FireRed-OCR': 12,
-            'PaddleOCR-VL-1.8': 8, 'PaddleOCR-VL-1.6': 16,
+            'PaddleOCR-VL-1.8': 8, 'PaddleOCR-VL-1.6': 16, 'PaddleOCR-VL-1.8包年': 5, 'PaddleOCR-VL-1.8（套餐）': 5,
             'PP-OCRv6（本地m-精确）': 42.5, 'PP-OCRv6（本地m-均衡）': 22.5, 'PP-OCRv6（本地s-极速）': 6,
             'PP-OCRv6 (本地)': 42.5, 'ppocr_v6_local': 42.5, 'PP-OCRv6': 16,
             'PaddleOCR': 5,
@@ -2816,8 +2816,8 @@
 ;
 
 
-        // ====== 三主题系统 ======
-        var currentTheme = 'print';
+        // ====== 主题系统 ======
+        var currentTheme = 'qingjian';
 ;
 
 

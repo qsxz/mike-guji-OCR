@@ -146,12 +146,14 @@ def start_auth_gateway() -> None:
                 # The desktop launcher/service manager owns the 6790 server.
                 # This WebView hook only waits for it; starting or killing a
                 # second server here can race the owner's startup and break login.
-                deadline = time.monotonic() + 35.0
+                # 网关由桌面启动器统一管理；离线/单进程模式下它可能根本不会启动，
+                # 这属于正常情况。只短暂探测，不再等待 35 秒，也不向运行日志写入超时报错。
+                deadline = time.monotonic() + 5.0
                 while time.monotonic() < deadline:
                     if _api_ready():
                         return
-                    time.sleep(0.25)
-                launcher.log("[AUTH] 等待账号网关超时；未尝试重启或清理共享端口")
+                    time.sleep(0.20)
+                return
             except Exception as exc:
                 try:
                     import mike_ocr_launcher as launcher

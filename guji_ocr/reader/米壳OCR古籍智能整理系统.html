@@ -138,6 +138,13 @@
         html.mike-startup-theme-print .mike-startup-mark::after { border-color:#0f6cbd; border-top-color:transparent; }
         html.mike-startup-theme-print .mike-startup-status-dots i { background:#0f6cbd; }
         html.mike-startup-theme-print .mike-startup-hint { color:#616161; }
+        html.mike-startup-theme-qingjian #mikeStartupOverlay { background:#F7F6F1; color:#101721; }
+        html.mike-startup-theme-qingjian .mike-startup-card { background:rgba(253,252,248,.96); border-color:#E5E2DA; box-shadow:0 18px 50px rgba(16,23,33,.10), 0 2px 8px rgba(16,23,33,.05); }
+        html.mike-startup-theme-qingjian .mike-startup-status { font-family:"Songti SC","SimSun","STSong","Noto Serif SC","Source Han Serif SC",serif; font-weight:600; letter-spacing:.04em; }
+        html.mike-startup-theme-qingjian .mike-startup-mark { background:linear-gradient(145deg,#17499E,#0F3B86); color:#ffffff; box-shadow:0 10px 22px rgba(15,59,134,.22); border-radius:4px; }
+        html.mike-startup-theme-qingjian .mike-startup-mark::after { border-color:#0F3B86; border-top-color:transparent; }
+        html.mike-startup-theme-qingjian .mike-startup-status-dots i { background:#0F3B86; }
+        html.mike-startup-theme-qingjian .mike-startup-hint { color:#7A7F88; }
         @media (prefers-reduced-motion: reduce) {
             .mike-startup-mark::after, .mike-startup-status-dots i { animation: none; opacity: .72; }
         }
@@ -148,10 +155,10 @@
             var startedAt = Date.now();
             var revealed = false;
             var startupReady = false;
-            var earlyTheme = 'print';
+            var earlyTheme = 'qingjian';
             try {
                 var storedTheme = String(localStorage.getItem('ocrTheme') || '').toLowerCase();
-                if (storedTheme === 'light' || storedTheme === 'dark' || storedTheme === 'scholar' || storedTheme === 'print') earlyTheme = storedTheme;
+                if (storedTheme === 'light' || storedTheme === 'dark' || storedTheme === 'scholar' || storedTheme === 'print' || storedTheme === 'qingjian') earlyTheme = storedTheme;
             } catch (_) {}
             document.documentElement.classList.add('mike-startup-theme-' + earlyTheme);
 
@@ -213,6 +220,7 @@
         // Capture browser-side failures before the rest of the application loads.
         (function() {
             var entries = [];
+            var infoEntries = [];
             var maxEntries = 500;
             function safeText(value) {
                 try {
@@ -235,8 +243,18 @@
                 entries.push('[' + new Date().toLocaleString() + '] [' + level + '] ' + redact(parts.join(' ')));
                 if (entries.length > maxEntries) entries.splice(0, entries.length - maxEntries);
             }
+            function recordInfo(level, values) {
+                var parts = [];
+                for (var i = 0; i < values.length; i++) parts.push(safeText(values[i]));
+                infoEntries.push('[' + new Date().toLocaleString() + '] [' + level + '] ' + redact(parts.join(' ')));
+                if (infoEntries.length > maxEntries) infoEntries.splice(0, infoEntries.length - maxEntries);
+            }
             window.__mikeClientRuntimeLogs = entries;
+            window.__mikeClientRuntimeInfoLogs = infoEntries;
             window.__mikeRecordRuntimeError = function() { record('ERROR', arguments); };
+            // 诊断信息（耗时分解、逐字框统计等）与普通日志分离：只进诊断数组，不进错误数组，
+            // 避免导出时"浏览器端错误"段落全是 INFO、也被误计入 hasErrors/errorCount。
+            window.__mikeRecordRuntimeInfo = function() { recordInfo('INFO', arguments); };
             var originalError = console.error;
             console.error = function() {
                 record('CONSOLE ERROR', arguments);
@@ -252,6 +270,10 @@
     </script>
     <style>.hidden{display:none!important}html.mike-desktop-shell #ocrFullScreenBtn{display:none!important}#logoContainer{width:40px!important;height:40px!important;max-width:40px!important;max-height:40px!important;overflow:hidden!important;display:flex!important;align-items:center!important;justify-content:center!important;flex:0 0 40px!important}#logoContainer>div{width:40px!important;height:40px!important;display:flex!important;align-items:center!important;justify-content:center!important}#logoContainer svg{width:24px!important;height:24px!important;max-width:24px!important;max-height:24px!important;display:block!important;flex:0 0 24px!important}#logoContainer img{width:100%!important;height:100%!important;object-fit:cover!important;display:block!important}#ocrLeftContextMenu,#ocrRightContextMenu,#ocrEvalDividerContextMenu,#imageViewerModal,#configModal,#loginModal,#tocModal{display:none}#ocrToolPanel{position:fixed;top:0;right:0;bottom:0;left:0;display:none;flex-direction:column}.ocr-panel-content{flex:1;display:flex;overflow:hidden}.ocr-status-bar{height:24px;display:flex}.ocr-toolbar-bottom{display:flex}</style>
     <style>
+        /* 主题下拉：选中项色块中心显示圆点 */
+        #themeDropdown .theme-radio{ position:relative; }
+        #themeDropdown .theme-radio::after{ content:""; position:absolute; left:50%; top:50%; width:5px; height:5px; margin:-2.5px 0 0 -2.5px; border-radius:50%; background:var(--theme-dot,#0f3b86); display:none; }
+        #themeDropdown .theme-option-active .theme-radio::after{ display:block; }
         /* Critical structure used only when a stale package cannot load the generated Tailwind sheet. */
         html.mike-tailwind-fallback .ocr-panel-content{display:flex!important;flex-direction:row!important;min-width:0;min-height:0;overflow:hidden}
         html.mike-tailwind-fallback .ocr-left-pane{display:flex!important;flex:5.5 1 0!important;width:auto!important;min-width:0;min-height:0;flex-direction:column!important;overflow:hidden}
@@ -650,19 +672,19 @@
         })();
     </script>
 
-    <link rel="stylesheet" href="reader.css?v=split-3">
+    <link rel="stylesheet" href="reader.css?v=split-16">
 
 
 
 <!-- Deferred in dependency order: declarations first, then shared state and initialization. -->
-    <script defer src="reader-ocr.js?v=split-3"></script>
-    <script defer src="reader-tools.js?v=split-3"></script>
-    <script defer src="reader-core.js?v=split-3"></script>
-<link rel="stylesheet" href="../quick_ocr/quick_ocr.css">
-<script defer src="../quick_ocr/quick_ocr_history.js"></script>
-<script defer src="../quick_ocr/quick_ocr.js"></script>
+    <script defer src="reader-ocr.js?v=split-30"></script>
+    <script defer src="reader-tools.js?v=split-19"></script>
+    <script defer src="reader-core.js?v=split-14"></script>
+<link rel="stylesheet" href="../quick_ocr/quick_ocr.css?v=qj-7">
+<script defer src="../quick_ocr/quick_ocr_history.js?v=qj-1"></script>
+<script defer src="../quick_ocr/quick_ocr.js?v=qj-8"></script>
 <link rel="stylesheet" href="../pdf_editor/pdf_page_editor.css">
-<script defer src="../pdf_editor/pdf_page_editor.js"></script>
+<script defer src="../pdf_editor/pdf_page_editor.js?v=pdf-1"></script>
 <style id="mikePrintTheme">
 .theme-print #ocrResultEditor.ocr-interlinear-compact .note:not(.ocr-centerline-text){ color: #0f6cbd !important; }
 .theme-print #runtimeLogButton, .theme-print #aboutBtn{ background:#ffffff; color:#323130; border-color:#e1e1e1; }
@@ -955,7 +977,7 @@ html.mike-startup-theme-print #ocrAiAssistantBtn:hover i{ color:#ffffff !importa
                 <input type="file" id="avatarUpload" class="hidden" accept="image/*" onchange="updateHeaderAvatar(this)">
                 
                 <div>
-                    <h1 class="text-lg font-bold text-slate-800 tracking-tight leading-none">米壳OCR古籍智能整理系统 <span class="text-indigo-600">V7.7</span></h1>
+                    <h1 class="text-lg font-bold text-slate-800 tracking-tight leading-none">米壳OCR古籍智能整理系统 <span class="text-indigo-600">V7.8</span></h1>
                     <div class="flex items-center gap-2" style="margin-top: 7px;">
                         <div id="userInfo" class="text-[11px] text-slate-500 inline-flex items-center gap-1 px-1 rounded" title="账号状态；登录与退出请在系统配置中操作">
                             <span class="w-2 h-2 rounded-full bg-slate-300" id="userStatusDot"></span>
@@ -1001,7 +1023,7 @@ html.mike-startup-theme-print #ocrAiAssistantBtn:hover i{ color:#ffffff !importa
                 <button onclick="exportRuntimeLogs()" class="px-3 py-1.5 text-xs bg-indigo-600 text-white rounded hover:bg-indigo-700"><i class="fas fa-file-export mr-1"></i>导出TXT</button>
                 <button onclick="closeRuntimeLogModal()" class="text-slate-400 hover:text-red-500" title="关闭"><i class="fas fa-times"></i></button>
             </div>
-            <div style="padding:7px 16px;font-size:11px;color:#64748b;background:#f8fafc;border-bottom:1px solid #e2e8f0;flex:none;">默认显示本次运行；旧会话按日期保存在本机，可从左侧查看或删除。日志不会自动上传，会隐藏 Token/API Key 并过滤普通本地文件处理清单。</div>
+            <div style="padding:7px 16px;font-size:11px;color:#64748b;background:#f8fafc;border-bottom:1px solid #e2e8f0;flex:none;">每次启动生成一条独立运行日志；默认显示本次运行，历史运行记录可从左侧逐条查看或删除。日志不会自动上传，会隐藏 Token/API Key 并过滤普通本地文件处理清单。</div>
             <div class="runtime-log-layout">
                 <aside class="runtime-log-sidebar">
                     <div class="runtime-log-sidebar-title">运行记录</div>
@@ -1009,7 +1031,7 @@ html.mike-startup-theme-print #ocrAiAssistantBtn:hover i{ color:#ffffff !importa
                         <button id="runtimeLogCurrentNav" class="runtime-log-nav-item selected" onclick="selectRuntimeLog('current')"><i class="fas fa-circle-dot"></i><span class="runtime-log-nav-main">本次运行</span></button>
                         <button id="runtimeLogPreviousNav" class="runtime-log-nav-item" onclick="selectRuntimeLog('previous')"><i class="fas fa-clock-rotate-left"></i><span class="runtime-log-nav-main">前一次运行</span></button>
                     </div>
-                    <div class="runtime-log-sidebar-title">按日期</div>
+                    <div class="runtime-log-sidebar-title">历史运行记录</div>
                     <div id="runtimeLogDateList" class="runtime-log-date-list"></div>
                     <div class="runtime-log-history-footer"><button class="runtime-log-clear-history" onclick="deleteAllRuntimeLogHistory()"><i class="fas fa-trash-can mr-1"></i>删除全部运行日志</button></div>
                 </aside>
@@ -1205,11 +1227,12 @@ html.mike-startup-theme-print #ocrAiAssistantBtn:hover i{ color:#ffffff !importa
                         <div class="about-brand-subtitle">MiKe OCR Ancient Text Processing System</div>
                     </div>
                     <div class="about-meta-grid">
-                        <div class="about-meta-label">版本号</div><div id="aboutVersion">V7.7</div>
-                        <div class="about-meta-label">更新日期</div><div id="aboutReleaseDate">2026.12.3</div>
+                        <div class="about-meta-label">版本号</div><div id="aboutVersion">V7.8</div>
+                        <div class="about-meta-label">更新日期</div><div id="aboutReleaseDate">2026.12.4</div>
                         <div class="about-meta-label">出品</div><div>柘人</div>
-                        <div class="about-meta-label">联系方式</div><div>请通过 GitHub Issues 反馈</div>
+                        <div class="about-meta-label">联系方式</div><div>ccc.1@qq.com</div>
                         <div class="about-meta-label">Web版地址</div><div><a href="https://ocr.gujimi.cn/" target="_blank" rel="noopener noreferrer" style="color:#4f46e5;text-decoration:underline;text-underline-offset:2px;">ocr.gujimi.cn</a></div>
+                        <div class="about-meta-label">项目地址</div><div><a href="https://github.com/qsxz/mike-guji-OCR" target="_blank" rel="noopener noreferrer" style="color:#4f46e5;text-decoration:underline;text-underline-offset:2px;">github.com/qsxz/mike-guji-OCR</a></div>
                         <div class="about-meta-label">最新版本</div><div><a href="https://gujimi.cn/" target="_blank" rel="noopener noreferrer" title="米壳工坊" style="color:#4f46e5;text-decoration:underline;text-underline-offset:2px;">米壳工坊</a></div>
                     </div>
                     <p class="about-description">面向中国古典文献的文字识别、古籍整理、文献研读、文档处理工具</p>
@@ -1233,12 +1256,13 @@ html.mike-startup-theme-print #ocrAiAssistantBtn:hover i{ color:#ffffff !importa
                         <ul>
                             <li><strong>百度 OCR 标准版：</strong>适合较清晰的现代印刷文字。标准含位置版会返回文字坐标，可用于原图对应高亮及支持坐标的 PDF·S 导出。</li>
                             <li><strong>百度 OCR 高精度版：</strong>可优先用于较复杂的印刷页面、古籍刻本或字迹较淡页面；高精度含位置版额外返回坐标。对极少见异体字仍需人工复核。</li>
+                            <li><strong>百度 OCR PaddleOCR-VL 包年/套餐：</strong>自定义引擎名含 PaddleOCR-VL 或“文档解析”时，自动改走百度智能云「文档解析(PaddleOCR-VL)」异步接口，开启 return_span_boxes 直接返回逐行四点坐标，适合稿抄本、夹注；耗时取决于队列，通常约 3～15 秒。</li>
                             <li><strong>PP-OCRv6 在线版：</strong>使用配置好的 Paddle OCR 服务。适合印刷古籍及需要坐标的页面；效果受服务端模型版本和图像质量影响。</li>
                             <li><strong>PP-OCRv6 本地精确版：</strong>Medium 模型，适合优先追求识别完整度的刻本、较复杂页面；预计约 25～60 秒。</li>
                             <li><strong>PP-OCRv6 本地均衡版：</strong>Medium 模型按较小图像处理，兼顾速度和质量；适合一般刻本批量识别，预计约 15～30 秒。</li>
                             <li><strong>PP-OCRv6 本地极速版：</strong>Small 模型并缩小图像，适合字迹清楚、追求速度的现代书页；预计约 2～10 秒，细字或淡字可能更易漏识。</li>
-                            <li><strong>PaddleOCR-VL-1.8：</strong>多模态视觉语言模型，可理解图像版面并输出文字；适合刻本、手稿等复杂版式，预计约 2～15 秒，具体表现取决于接口和模型负载。</li>
-                            <li><strong>PaddleOCR-VL-1.6：</strong>多模态视觉语言模型，可理解图像版面并输出文字；适合刻本、手稿等复杂版式，预计约 2～30 秒，具体表现取决于接口和模型负载。</li>
+                            <li><strong>PaddleOCR-VL-1.8：</strong>多模态视觉语言模型，默认以 Spotting 任务直接返回逐行文字与四点坐标，不再从整块框模拟行列；适合刻本、手稿、斜排夹注和稿抄本，预计约 2～15 秒，具体表现取决于接口和模型负载。</li>
+                            <li><strong>PaddleOCR-VL-1.6：</strong>多模态视觉语言模型，默认以 Spotting 任务直接返回逐行文字与四点坐标；适合刻本、手稿、斜排夹注和稿抄本，预计约 2～30 秒。该模式不输出版面 Markdown，耗时与额度按实际调用计。</li>
                             <li><strong>HY4 / HY4 flash：</strong>多模态模型，可用于刻本、稿本等页面；HY4 预计约 8～15 秒，HY4 flash 约 5～10 秒。遇到列序或短栏错误时要逐页对照原图。</li>
                             <li><strong>近似坐标与双层 PDF：</strong>所有 OCR 模型均可导出 PDF·S。模型未返回精确坐标时，软件会依据图像版面生成估算位置并在导出前提示；此时文字层与图像的对应不够精准，搜索、复制和定位可能偏移，请抽查。模型返回可靠坐标时则使用原坐标。</li>
                             <li><strong>看典 OCR v2：</strong>可用于刻本、手稿等古籍页面，预计约 3～30 秒；按实际识别效果抽样复核。</li>
@@ -1263,10 +1287,10 @@ html.mike-startup-theme-print #ocrAiAssistantBtn:hover i{ color:#ffffff !importa
                         <h3>六、图像预览区右键菜单</h3>
                         <p>在左侧图像上右键可打开预览和区域识别菜单。菜单按操作类别排列；不同识别模式会显示对应的结束、识别或清除命令。以下操作只作用于当前页，除非界面明确提供“应用到全文档”或页面范围选项。</p>
                         <ol>
-                            <li><strong>开始识别：</strong>“OCR识别”按当前工具栏选中的引擎识别本页；“矩形选区OCR”拖出矩形后只识别框内；“异形选区OCR”逐点勾画多边形并闭合后识别；“多选区OCR”可画多个独立区域，再选“识别选区”。错画时使用“取消异形选区”或“清除所有选区”。</li>
+                            <li><strong>开始识别：</strong>“识别本页”按当前工具栏选中的引擎识别当前页，“识别本文档”识别整份文档（PDF 会逐页批量识别）；“矩形选区OCR”拖出矩形后只识别框内；“异形选区OCR”逐点勾画多边形并闭合后识别；“多选区OCR”可画多个独立区域，再选“识别选区”。错画时使用“取消异形选区”或“清除所有选区”。</li>
                             <li><strong>辅助框选：</strong>“单字框”用于给难字或单字识别指定小框；完成后再次识别，使用“清除单字框”移除辅助框。“排除OCR区域”框出不应识别的印章、版心或污迹区域；“清除排除区域”取消所有排除标记。</li>
                             <li><strong>页面与视图：</strong>可从菜单顺时针/逆时针旋转，或打开任意角度旋转设置。“放大显示”打开单独的大图查看窗；页面翻页和主预览缩放请使用图像预览区下方的翻页、缩放控件。旋转或缩放只改变查看方式，不等同于重新识别。</li>
-                            <li><strong>选择复制模式：</strong>点击后把图像上的可选择文字层变成文本选择区。将鼠标移到文字上，按住左键拖动选择；选中文字会在图版上着色，并同步高亮右侧识别结果。可按 Ctrl+C 复制，按 Esc 或再次右键选择“退出选择复制模式”结束。PDF 有原生文字层时优先使用该层；普通图像需先完成带有效坐标的 OCR。没有文字层或坐标时，菜单会提示无法启用。</li>
+                            <li><strong>选择复制模式：</strong>仅当当前 PDF 页面含内嵌文字层时可用。点击后把图版上的可选择文字层变成文本选择区，将鼠标移到文字上，按住左键拖动选择；选中文字会在图版上着色，并同步高亮右侧识别结果，可按 Ctrl+C 复制，按 Esc 或再次右键选择“退出选择复制模式”结束。无内嵌文字层的 PDF 页该菜单为灰色（悬停提示“当前PDF无内嵌文字层”）；图片文件同样置灰（悬停提示“仅双层PDF可用”）。</li>
                             <li><strong>复制与保存：</strong>“复制OCR文字”复制当前页识别文本；“保存为图片”导出当前图像页，PDF 会按页保存。保存位置由系统下载处理决定，可在下载中心查看本软件登记的导出记录。</li>
                         </ol>
 
@@ -1283,7 +1307,7 @@ html.mike-startup-theme-print #ocrAiAssistantBtn:hover i{ color:#ffffff !importa
                         <p>建议选择百度 OCR（高精度）或 Deepseek，通常速度较快。按快捷键后拖动鼠标框选，按 Esc 取消；截图后会先打开结果窗口并显示“正在OCR中…”，识别完成后文字会自动复制到剪贴板。结果窗口为单实例，后续结果会自动复用；未关闭的结果仍可在“历史记录”中按日期筛选、搜索并逐条或整体导出。设置面板还可打开完成提示音、选择音效并调整音量；点击“保存设置”后设置会保存并关闭窗口。</p>
                         <ul>
                             <li><strong>结果窗口：</strong>顶部提供 AI标点、合行/复原、竖排/横排、繁/简、撤销、复制全部、A-、A+、导出和“窗口置顶/取消置顶”。其中合行、竖排和繁简按钮会在点击后切换为对应的复原、横排和简体状态；底部状态栏显示当前 OCR 引擎、耗时、字数及复制提示。</li>
-                            <li><strong>截图与导出：</strong>点击“查看截图”可显示原截图，鼠标滚轮可缩放；导出支持 TXT、MD、DOCX，文件名会取识别内容前五个字并加“_OCR”，例如“截图-山中何日之_OCR.md”。</li>
+                            <li><strong>截图与导出：</strong>点击“图文对照”可显示原截图，鼠标滚轮可缩放；导出支持 TXT、MD、DOCX，文件名会取识别内容前五个字并加“_OCR”，例如“截图-山中何日之_OCR.md”。</li>
                             <li><strong>右键操作：</strong>选中文字后可朗读、百度搜索、AI解释、AI标点、AI笺注、AI理校、发至AI助手、百度词典、汉典、国学大师，以及剪切、复制、粘贴。点击窗口外会自动最小化；“发至AI助手”会打开米壳 AI 助手，并将所选文字放入输入框，前留空行并加引号，等待输入命令。</li>
                         </ul>
 
@@ -1326,7 +1350,7 @@ html.mike-startup-theme-print #ocrAiAssistantBtn:hover i{ color:#ffffff !importa
                         <p><strong>朗读过程中，图版上的文字会同步高亮显示。</strong>点击“朗读”可朗读选中的文字；没有选区时朗读当前识别内容。朗读菜单可选择可用语音和语速，提供停止朗读控制；语音清单取决于操作系统和运行环境。右键编辑区也可朗读选中文字。听读时对照左侧原图，文字会随朗读进度同步定位、高亮，形成“<strong>一人持本，一人读书</strong>”“<strong>耳目并用</strong>”的校勘方式，便于发现漏字、误字、串行或断句问题；发现问题时可暂停朗读并直接修改。朗读能辅助发现语句不顺和漏读，但不能代替字形核验；罕见字、异体字和多音字的发音可能不准确。</p>
 
                         <h3>十五、古文研读模式</h3>
-                        <p>古文研读是工作模式，不是图像区与结果区的布局切换。点击窗口右下方模式栏中的“AI古文研读”进入；点击同一模式栏的“OCR”返回普通识别模式。进入研读模式后，AI 标注、笺注、简释、详解、今译、古译、英译、吟诗、作赋及万能 AI 等常用操作会移到识别区标题栏附近，其他转换、查询与 OCR 服务入口重新排成紧凑工具行；识别文本区仍可编辑，AI 输出仍追加到识别结果下方。</p>
+                        <p>古文研读是工作模式，不是图像区与结果区的布局切换。点击窗口右下方模式栏中的“AI古文研读”进入；点击同一模式栏的“古籍OCR”返回普通识别模式。进入研读模式后，AI 标注、笺注、简释、详解、今译、古译、英译、吟诗、作赋及万能 AI 等常用操作会移到识别区标题栏附近，其他转换、查询与 OCR 服务入口重新排成紧凑工具行；识别文本区仍可编辑，AI 输出仍追加到识别结果下方。</p>
                         <ol>
                             <li>先加载文件并完成 OCR，或导入已有结果；也可直接在编辑区输入/粘贴古文。</li>
                             <li>可先选中需要研读的字词、句子或段落，再点 AI 功能按钮；没有选区时，功能会按其当前页面/全文处理规则使用识别内容。</li>
@@ -1422,7 +1446,7 @@ html.mike-startup-theme-print #ocrAiAssistantBtn:hover i{ color:#ffffff !importa
                         </svg>
                     </div>
                     <!-- 标题 -->
-                    <h1 id="ocrMainTitle" class="text-base font-bold text-slate-800 tracking-tight leading-none flex-none" style="font-size:17px;">米壳OCR古籍智能整理系统 V7.7</h1>
+                    <h1 id="ocrMainTitle" class="text-base font-bold text-slate-800 tracking-tight leading-none flex-none" style="font-size:17px;">米壳OCR古籍智能整理系统 V7.8</h1>
                     <div id="ocrFileNameModule" class="flex items-center gap-2 ml-2 flex-grow overflow-hidden">
                         <span onclick="copyFileName()" title="复制文件名称" style="cursor:pointer;font-size:12px;color:#94a3b8;transition:color 0.15s;display:inline-flex;align-items:center;flex-shrink:0;" onmouseenter="this.style.color='#3b82f6'" onmouseleave="this.style.color='#94a3b8'"><i class="fas fa-copy"></i></span>
                         <div class="flex-grow min-w-[4cm] p-1 rounded bg-slate-50 flex items-center shadow-sm overflow-hidden">
@@ -1471,10 +1495,11 @@ html.mike-startup-theme-print #ocrAiAssistantBtn:hover i{ color:#ffffff !importa
                                 <i class="fas fa-palette text-base"></i>
                             </button>
                             <div id="themeDropdown" class="ocr-dropdown-content absolute top-full right-0 mt-1 bg-white border border-slate-200 rounded-lg shadow-xl min-w-[120px] py-1" style="display:none;">
-                                <div class="px-3 py-1.5 text-xs cursor-pointer hover:bg-slate-100 flex items-center gap-2" data-theme="print" onclick="setTheme('print')"><span class="w-3 h-3 rounded-full" style="background:#ffffff;display:inline-block;border:1px solid #0f6cbd"></span> 铅印</div>
-                                <div class="px-3 py-1.5 text-xs cursor-pointer hover:bg-slate-100 flex items-center gap-2" data-theme="scholar" onclick="setTheme('scholar')"><span class="w-3 h-3 rounded-full" style="background:#f5e6c8;display:inline-block;border:1px solid #c4a97d"></span> 书香</div>
-                                <div class="px-3 py-1.5 text-xs cursor-pointer hover:bg-slate-100 flex items-center gap-2" data-theme="light" onclick="setTheme('light')"><span class="w-3 h-3 rounded-full border border-slate-300" style="background:#f8fafc;display:inline-block"></span> 浅色</div>
-                                <div class="px-3 py-1.5 text-xs cursor-pointer hover:bg-slate-100 flex items-center gap-2" data-theme="dark" onclick="setTheme('dark')"><span class="w-3 h-3 rounded-full" style="background:#1e293b;display:inline-block;border:1px solid #475569"></span> 深色</div>
+                                <div class="theme-option px-3 py-1.5 text-xs cursor-pointer hover:bg-slate-100 flex items-center gap-2" data-theme="qingjian" onclick="setTheme('qingjian')"><span class="theme-radio w-3 h-3 rounded-full" style="background:#f7f6f1;display:inline-block;border:1px solid #0f3b86;--theme-dot:#0f3b86"></span> 青简</div>
+                                <div class="theme-option px-3 py-1.5 text-xs cursor-pointer hover:bg-slate-100 flex items-center gap-2" data-theme="print" onclick="setTheme('print')"><span class="theme-radio w-3 h-3 rounded-full" style="background:#ffffff;display:inline-block;border:1px solid #0f6cbd;--theme-dot:#0f6cbd"></span> 铅印</div>
+                                <div class="theme-option px-3 py-1.5 text-xs cursor-pointer hover:bg-slate-100 flex items-center gap-2" data-theme="scholar" onclick="setTheme('scholar')"><span class="theme-radio w-3 h-3 rounded-full" style="background:#f5e6c8;display:inline-block;border:1px solid #c4a97d;--theme-dot:#8a6a38"></span> 书香</div>
+                                <div class="theme-option px-3 py-1.5 text-xs cursor-pointer hover:bg-slate-100 flex items-center gap-2" data-theme="light" onclick="setTheme('light')"><span class="theme-radio w-3 h-3 rounded-full border border-slate-300" style="background:#f8fafc;display:inline-block;--theme-dot:#64748b"></span> 浅色</div>
+                                <div class="theme-option px-3 py-1.5 text-xs cursor-pointer hover:bg-slate-100 flex items-center gap-2" data-theme="dark" onclick="setTheme('dark')"><span class="theme-radio w-3 h-3 rounded-full" style="background:#1e293b;display:inline-block;border:1px solid #475569;--theme-dot:#e2e8f0"></span> 深色</div>
                             </div>
                         </div>
                         <button id="downloadCenterBtn" onclick="openDownloadCenter()" class="p-[3px] text-slate-400 hover:text-indigo-600 transition-colors select-none" title="下载中心" style="caret-color: transparent;">
@@ -1782,7 +1807,7 @@ html.mike-startup-theme-print #ocrAiAssistantBtn:hover i{ color:#ffffff !importa
                                 </div>
                                 
                                 <button id="ocrFontSizeDownBtn" class="w-6 h-6 flex items-center justify-center bg-white border border-slate-300 rounded hover:text-indigo-600 mr-0.5 text-xs">A-</button>
-                                <input type="text" id="ocrFontSizeInput" class="w-8 h-6 flex items-center justify-center bg-white border border-slate-300 rounded text-center text-xs" value="14" onkeypress="if(event.key === 'Enter') updateOcrFontSizeFromInput()">
+                                <input type="text" id="ocrFontSizeInput" class="w-8 h-6 flex items-center justify-center bg-white border border-slate-300 rounded text-center text-xs" value="16" onkeypress="if(event.key === 'Enter') updateOcrFontSizeFromInput()">
                                 <button id="ocrFontSizeUpBtn" class="w-6 h-6 flex items-center justify-center bg-white border border-slate-300 rounded hover:text-indigo-600 text-xs">A+</button>
                             </div>
                             </div> <!-- end right-group wrapper -->
@@ -1874,7 +1899,7 @@ html.mike-startup-theme-print #ocrAiAssistantBtn:hover i{ color:#ffffff !importa
             <div class="ocr-footer-item hidden" id="ocrPageInfo" style="font-weight:600;color:#3b82f6"></div>
             <div class="ml-auto"></div>
             <div class="flex items-center gap-0 flex-shrink-0" id="ocrModeSelector">
-                <span class="ocr-mode-option-h active" data-mode="mike" onclick="switchOcrMode('mike')">OCR</span>
+                <span class="ocr-mode-option-h active" data-mode="mike" onclick="switchOcrMode('mike')">古籍OCR</span>
                 <span class="ocr-mode-option-h" data-mode="ai_study" onclick="switchOcrMode('ai_study')">AI古文研读</span>
             </div>
             <button id="runtimeLogButton" type="button" onclick="openRuntimeLogModal()" title="查看启动、OCR、代理及浏览器错误日志">
@@ -1887,7 +1912,8 @@ html.mike-startup-theme-print #ocrAiAssistantBtn:hover i{ color:#ffffff !importa
 
         <!-- 自定义右键菜单 -->
         <div id="ocrLeftContextMenu" class="ocr-context-menu hidden">
-            <div class="ocr-context-menu-item" onclick="startOcrProcess()"><i class="fas fa-eye"></i> OCR识别</div>
+            <div class="ocr-context-menu-item" onclick="setOcrAction('page')"><i class="fas fa-eye"></i> 识别本页</div>
+            <div class="ocr-context-menu-item" onclick="setOcrAction('doc')"><i class="fas fa-file-alt"></i> 识别本文档</div>
             <div class="ocr-context-menu-item" onclick="startRegionOcr()"><i class="fas fa-crop-alt"></i> 矩形选区OCR</div>
             <div class="ocr-context-menu-item" onclick="startPolygonRegionOcr()"><i class="fas fa-draw-polygon"></i> 异形选区OCR</div>
             <div class="ocr-context-menu-item" onclick="cancelPolygonRegionOcr()"><i class="fas fa-times"></i> 取消异形选区</div>

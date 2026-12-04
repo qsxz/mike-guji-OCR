@@ -1,4 +1,4 @@
-/* V7.7: native PDF transactions; the normal reader still renders and recognizes. */
+/* V7.8: native PDF transactions; the normal reader still renders and recognizes. */
 (() => {
   'use strict';
   const actions = {rotate:'旋转页面',insert:'插入页面',delete:'删除页面',resize:'统一PDF尺寸',crop:'PDF边缘裁剪',split:'拆分PDF对开页',fragment:'导出PDF片段',reorder:'调整PDF次序'};
@@ -45,7 +45,7 @@
   }
   async function ensure(status){
     if(!isPdf())throw new Error('请先打开PDF文档');
-    if(!api()||!api().pdf_edit_begin)throw new Error('请在V7.7桌面免安装版中使用PDF页面编辑');
+    if(!api()||!api().pdf_edit_begin)throw new Error('请在V7.8桌面免安装版中使用PDF页面编辑');
     if(state&&state.file===ocrState.currentFile)return state;
     const original=ocrState.currentFile,token=++generation;
     let file=original;
@@ -332,9 +332,12 @@
   function init(){
     const menu=document.getElementById('ocrLeftContextMenu');if(!menu)return;
     installSelectionSubmenu(menu);
-    el('div',undefined,menu,'ocr-context-menu-sep');group=el('div',undefined,menu,'ocr-context-menu-item pdf-page-edit-group');group.setAttribute('role','menuitem');group.tabIndex=0;group.setAttribute('aria-haspopup','menu');
+    const centerlineItem=menu.querySelector('[onclick="cancelCenterlineMarks()"]');
+    const anchor=centerlineItem&&centerlineItem.previousElementSibling&&centerlineItem.previousElementSibling.classList.contains('ocr-context-menu-sep')?centerlineItem.previousElementSibling:centerlineItem;
+    const menuSep=el('div',undefined,menu,'ocr-context-menu-sep');group=el('div',undefined,menu,'ocr-context-menu-item pdf-page-edit-group');group.setAttribute('role','menuitem');group.tabIndex=0;group.setAttribute('aria-haspopup','menu');
     el('i',undefined,group,'fas fa-file-pdf');el('span','PDF页面编辑',group);el('span','›',group,'pdf-submenu-arrow');
     exportItem=el('div',undefined,menu,'ocr-context-menu-item');exportItem.setAttribute('role','menuitem');exportItem.tabIndex=0;el('i',undefined,exportItem,'fas fa-file-export');el('span','导出修改后的PDF',exportItem);
+    if(anchor){menu.insertBefore(menuSep,anchor);menu.insertBefore(group,anchor);menu.insertBefore(exportItem,anchor);}
     submenu=el('div',undefined,document.body,'ocr-context-menu hidden pdf-page-submenu');submenu.setAttribute('role','menu');
     Object.entries(actions).forEach(([key,title])=>{const item=el('button',title,submenu,'ocr-context-menu-item');item.type='button';item.setAttribute('role','menuitem');item.onclick=e=>{e.stopPropagation();open(key).catch(error=>showToast(err(error),'error'));};});
     group.onmouseenter=showSubmenu;group.onclick=e=>{e.stopPropagation();showSubmenu();};group.onmouseleave=()=>{closeTimer=setTimeout(()=>submenu.classList.add('hidden'),160);};submenu.onmouseenter=()=>clearTimeout(closeTimer);submenu.onmouseleave=()=>{closeTimer=setTimeout(()=>submenu.classList.add('hidden'),160);};

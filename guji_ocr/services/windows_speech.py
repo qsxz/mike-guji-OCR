@@ -229,16 +229,11 @@ class WindowsSpeechApi:
                     except Exception:
                         continue
                 return voices
-            except Exception as exc:
-                # Voice enumeration is an optional startup capability. Do not
-                # let pywebview log a full CLR traceback for this API call;
-                # Web Speech voices remain available as the fallback.
-                if not self._load_warning_reported:
-                    self._load_warning_reported = True
-                    print(
-                        f"[TTS] Windows 原生语音不可用（{type(exc).__name__}），保留浏览器语音。",
-                        flush=True,
-                    )
+            except Exception:
+                # Voice enumeration is an optional startup capability. Web Speech
+                # voices are the normal fallback in environments without pythonnet
+                # or SAPI; keep the runtime log free of expected-downgrade noise.
+                self._load_warning_reported = True
                 return []
 
     @staticmethod

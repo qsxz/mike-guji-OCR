@@ -1,4 +1,4 @@
-/* V7.7: desktop-only quick OCR. Engine secrets stay in the reader config. */
+/* V7.8: desktop-only quick OCR. Engine secrets stay in the reader config. */
 (() => {
   'use strict';
   let settings, modal, models = [], busy = false, controller = null, activeJob = null;
@@ -96,7 +96,7 @@
     return window.mikeOpenQuickOcrHistory(api());
   }
   async function openSettings(kind) {
-    if (!api() || !api().quick_settings) { showToast('请在V7.7桌面免安装版中使用此功能', 'warning'); return; }
+    if (!api() || !api().quick_settings) { showToast('请在V7.8桌面免安装版中使用此功能', 'warning'); return; }
     try {
       refreshModels();
       settings = await api().quick_settings();
@@ -141,6 +141,8 @@
       node.disabled = installed;
       node.dataset.locked = String(installed);
     });
+    const addBtn = fieldset.querySelector('.quick-ocr-add');
+    if (addBtn) addBtn.title = installed ? '已添加成功，不可修改，只可卸载' : '';
     fieldset.querySelector('.quick-ocr-menu-lock-tip').hidden = !installed;
   }
   async function saveMenu(fieldset, index, install) {
@@ -155,8 +157,8 @@
     showToast(install ? '已添加至右键菜单' : '该右键菜单已卸载', 'success');
   }
   function renderMenus(panel) {
-    el('p', '为PDF、JPG、PNG、TIFF等文件设置最多3个右键命令。名称前缀“米壳OCR”固定，仅可修改后缀；添加后设置锁定，需先卸载才能修改。', panel);
-    const slots = el('div', undefined, panel), fieldsets = [];
+    el('p', '为PDF、JPG、PNG、TIFF等文件设置右键OCR菜单，可设置3个不同配置的菜单。', panel);
+    const slots = el('div', undefined, panel), fieldsets = []; slots.className = 'quick-ocr-slots';
     let visibleCount = Math.max(1, ...settings.menus.map((menu, index) => menu.installed ? index + 1 : 0));
     settings.menus.forEach((menu, index) => {
       const fieldset = el('fieldset', undefined, slots);
@@ -180,7 +182,7 @@
       selector.onchange = () => {
         if (automaticName) name.value = menuSuffix(defaultMenuName(selector.value));
       };
-      const formats = el('div', '导出格式 ', fieldset);
+      const formats = el('div', '导出格式 ', fieldset); formats.className = 'quick-ocr-formats';
       ['md', 'txt', 'docx', 'pdf-s'].forEach(fmt => {
         const label = el('label', undefined, formats);
         const checkbox = el('input', undefined, label); checkbox.type = 'checkbox'; checkbox.name = 'format';
@@ -190,7 +192,7 @@
       const location = el('label', undefined, fieldset);
       const subfolder = el('input', undefined, location); subfolder.type = 'checkbox'; subfolder.name = 'subfolder'; subfolder.checked = menu.subfolder;
       el('span', '在原文件目录中新建“原文件名_OCR”文件夹（不勾选则直接同级保存）', location);
-      const actions = el('div', undefined, fieldset);
+      const actions = el('div', undefined, fieldset); actions.className = 'quick-ocr-actions quick-ocr-menu-btn-row';
       button(actions, '添加至右键菜单', () => saveMenu(fieldset, index, true)).className = 'quick-ocr-add';
       button(actions, '卸载该右键菜单', async () => {
         const proposed = JSON.parse(JSON.stringify(settings));
@@ -226,9 +228,10 @@
     el('span', '启用全局截图', enabledLabel);
     el('span', '（关闭主窗口后缩到托盘，彻底退出请使用托盘菜单）', enabledLabel).className = 'quick-ocr-screenshot-hint';
     el('p', '建议选用百度OCR（高精度）或Deepseek，速度较快。', panel).className = 'quick-ocr-engine-tip';
-    const engine = el('label', 'OCR引擎 ', panel);
+    const engineRow = el('div', undefined, panel); engineRow.className = 'quick-ocr-form-row';
+    const engine = el('label', 'OCR引擎 ', engineRow);
     const selector = engineSelect(engine, settings.screenshot.engine);
-    const label = el('label', '全局快捷键 ', panel);
+    const label = el('label', '全局快捷键 ', engineRow);
     const hotkey = el('input', undefined, label); hotkey.value = settings.screenshot.hotkey;
     label.title = hotkey.title = '推荐ALT+Z、ALT+A、ALT+Q、ALT+X、Shift+Z';
     const soundRow = el('div', undefined, panel); soundRow.className = 'quick-ocr-sound-row';
@@ -258,7 +261,7 @@
       hotkey.value = [event.ctrlKey && 'Ctrl', event.altKey && 'Alt', event.shiftKey && 'Shift', event.metaKey && 'Win', event.key.toUpperCase()].filter(Boolean).join('+');
     };
     el('p', '按快捷键后拖动鼠标框选，Esc取消。识别完成自动复制文字并弹出结果窗口。', panel);
-    const actions = el('div', undefined, panel);
+    const actions = el('div', undefined, panel); actions.className = 'quick-ocr-actions quick-ocr-screenshot-actions';
     button(actions, '保存设置', async () => {
       if (enabled.checked) validateEngine(selector.value);
       const proposed = JSON.parse(JSON.stringify(settings));
@@ -268,6 +271,10 @@
       settings = await api().quick_save(proposed);
       showToast('截图OCR设置已保存', 'success');
       modal.remove();
+    });
+    button(actions, '打开截图OCR弹窗', async () => {
+      try { await api().quick_open_result_window(); }
+      catch (error) { showToast('打开截图OCR弹窗失败：' + errorText(error), 'error'); }
     });
     const capture = button(actions, '立即截图', async () => {
       if (!settings.screenshot.engine) throw new Error('请先保存OCR引擎设置');
@@ -311,6 +318,9 @@
   }
   function applyQuickOcrMainInterlinearPostprocess(response, config, engineLabel) {
     if (!response || typeof response !== 'object' || !Array.isArray(response.results)) return response;
+    // 与主界面共用同一套引擎白名单：非 PP-OCRv6 / 百度高精度含位置版 / 看典v2 一律不跑夹注后处理。
+    if (typeof window.isInterlinearPostprocessModelSupported === 'function'
+      && !window.isInterlinearPostprocessModelSupported(config)) return response;
     const provider = String(config && config.provider || '').toLowerCase();
     const version = String(config && (config.version || config.model) || '');
     if (provider === 'baidu' && /高精度含位置版|accurate.*location|baidu_location/i.test(version + ' ' + engineLabel)
@@ -365,7 +375,7 @@
             }));
           };
           document.title = '米壳AI助手';
-          if (['theme-dark','theme-scholar','theme-print'].includes(data.theme)) document.body.classList.add(data.theme);
+          if (['theme-dark','theme-scholar','theme-print','theme-qingjian'].includes(data.theme)) document.body.classList.add(data.theme);
           updateChatModelSelector(); syncChatHeaderAvatar(); loadChatHistory();
           const header = document.querySelector('#aiChatWindow .chat-header'); if(header)header.onmousedown=null;
           if (typeof data.draft === 'string') window.mikeQuickOpenAiAssistant(data.draft);
@@ -383,9 +393,10 @@
     anchor.parentElement.insertBefore(group, anchor);
     const menuButton = button(group, '右键OCR', () => openSettings('menus'));
     const captureButton = button(group, '截图OCR', () => openSettings('screenshot'));
-    [[menuButton, 'fas fa-mouse-pointer'], [captureButton, 'fas fa-crop']].forEach(([control, iconClass]) => {
-      const icon = el('i'); icon.className = iconClass; icon.setAttribute('aria-hidden', 'true'); control.prepend(icon);
-    });
+    const pointerIcon = el('i'); pointerIcon.className = 'fas fa-mouse-pointer'; pointerIcon.setAttribute('aria-hidden', 'true'); menuButton.prepend(pointerIcon);
+    const cropIcon = el('span'); cropIcon.setAttribute('aria-hidden', 'true');
+    cropIcon.innerHTML = '<svg viewBox="0 0 448 512" style="width:1em;height:1em;fill:currentColor;display:inline-block;vertical-align:-0.125em"><path d="M64 96h176v40H104v160H64V96zM384 216v200H208v-40h136V216h40z"/></svg>';
+    captureButton.prepend(cropIcon);
     const cancel = button(group, '取消快捷OCR', async () => { if (controller) controller.abort(); });
     cancel.id = 'quickOcrCancel'; cancel.hidden = true;
     setInterval(poll, 200);

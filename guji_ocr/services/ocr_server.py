@@ -306,7 +306,8 @@ def _read_runtime_log_tail(path, max_bytes=_RUNTIME_LOG_MAX_BYTES_PER_FILE, star
     try:
         file_size = path.stat().st_size
         requested_start = max(0, int(start_offset or 0))
-        start = 0 if end_offset is None and file_size < requested_start else min(requested_start, file_size)
+        # 文件被截断或轮转后，旧偏移已失效；本次运行从空开始，绝不回读旧内容。
+        start = min(requested_start, file_size)
         end = file_size if end_offset is None else max(0, min(int(end_offset), file_size))
         if end < start:
             # A source log was rotated or truncated after the run began.
@@ -358,7 +359,7 @@ def _runtime_log_candidates():
     return unique
 
 
-def _build_runtime_log_text(client_log='', log_start_offsets=None, log_end_offsets=None):
+def _build_runtime_log_text(client_log='', log_start_offsets=None, log_end_offsets=None, client_info_log=''):
     generated = time.strftime('%Y-%m-%d %H:%M:%S')
     project_root = _runtime_project_directory()
     if log_start_offsets is None:
@@ -395,12 +396,24 @@ def _build_runtime_log_text(client_log='', log_start_offsets=None, log_end_offse
     if client_text.strip():
         sections.extend(['', '=' * 22 + ' 浏览器端错误 ' + '=' * 22, client_text.rstrip()])
         sources.append({'label': '浏览器端错误', 'path': '当前界面内存', 'sizeBytes': len(client_bytes)})
-    text = '\n'.join(sections).rstrip() + '\n'
+    # 错误统计只看服务端日志 + 浏览器端错误段，不扫描诊断信息（耗时分解等 INFO）。
+    error_text = '\n'.join(sections).rstrip()
     error_pattern = re.compile(r'(?im)(traceback|exception|error|\bHTTP\s+[45]\d\d\b|失败|异常|不可用|超时)')
+    has_errors = bool(error_pattern.search(error_text))
+    error_count = len(error_pattern.findall(error_text))
+    # 诊断信息单独成段，放在错误段落之后；不参与 hasErrors/errorCount 计算。
+    info_text = _redact_runtime_log_text(client_info_log)
+    info_bytes = info_text.encode('utf-8', errors='replace')
+    if len(info_bytes) > _RUNTIME_LOG_MAX_CLIENT_BYTES:
+        info_text = info_bytes[-_RUNTIME_LOG_MAX_CLIENT_BYTES:].decode('utf-8', errors='replace')
+        info_text = '[前端诊断信息较大，仅保留末尾]\n' + info_text
+    if info_text.strip():
+        sections.extend(['', '=' * 22 + ' 浏览器端诊断信息 ' + '=' * 22, info_text.rstrip()])
+        sources.append({'label': '浏览器端诊断信息', 'path': '当前界面内存', 'sizeBytes': len(info_bytes)})
+    text = '\n'.join(sections).rstrip() + '\n'
     return {
         'text': text, 'generatedAt': generated, 'projectDirectory': str(project_root),
-        'sources': sources, 'hasErrors': bool(error_pattern.search(text)),
-        'errorCount': len(error_pattern.findall(text)),
+        'sources': sources, 'hasErrors': has_errors, 'errorCount': error_count,
     }
 
 
@@ -563,9 +576,10 @@ def _begin_runtime_log_session():
         if previous_active:
             previous_offsets = previous_active.get('logOffsets') or {}
             previous_client_log = str(previous_active.get('clientLog') or '')
+            previous_client_info_log = str(previous_active.get('clientInfoLog') or '')
             previous_result = _build_runtime_log_text(
                 previous_client_log, log_start_offsets=previous_offsets,
-                log_end_offsets=current_offsets,
+                log_end_offsets=current_offsets, client_info_log=previous_client_info_log,
             )
             previous_active.update({
                 'status': 'completed', 'endedAt': time.strftime('%Y-%m-%dT%H:%M:%S'),
@@ -618,16 +632,18 @@ def begin_runtime_log_session():
     return _RUNTIME_LOG_SESSION
 
 
-def _snapshot_runtime_log_session(client_log=''):
+def _snapshot_runtime_log_session(client_log='', client_info_log=''):
     with _RUNTIME_LOG_HISTORY_LOCK:
         session = _RUNTIME_LOG_SESSION
         if not session:
-            return _build_runtime_log_text(client_log)
+            return _build_runtime_log_text(client_log, client_info_log=client_info_log)
         result = _build_runtime_log_text(
-            client_log, log_start_offsets=session.get('logOffsets') or {}
+            client_log, log_start_offsets=session.get('logOffsets') or {},
+            client_info_log=client_info_log,
         )
         session.update({
             'text': result['text'], 'clientLog': _redact_runtime_log_text(client_log),
+            'clientInfoLog': _redact_runtime_log_text(client_info_log),
             'hasErrors': result['hasErrors'], 'errorCount': result['errorCount'],
             'updatedAt': result['generatedAt'],
         })
@@ -643,17 +659,10 @@ def _snapshot_runtime_log_session(client_log=''):
 
 def _runtime_log_history_index():
     sessions = _list_runtime_log_sessions()
-    dates = {}
-    for session in sessions:
-        day = str(session.get('startedAt') or '')[:10]
-        if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', day):
-            continue
-        dates.setdefault(day, []).append(_runtime_log_session_summary(session))
     return {
         'previous': _runtime_log_session_summary(sessions[0]) if sessions else None,
         'sessions': [_runtime_log_session_summary(session) for session in sessions],
-        'days': [{'date': day, 'count': len(items), 'sessions': items}
-                 for day, items in sorted(dates.items(), reverse=True)],
+        'days': [],
     }
 
 
@@ -894,6 +903,8 @@ def _trace(request_id, stage, started_at=None, **fields):
 
 # PaddleOCR API 端点
 PADDLE_V2_URL = "https://paddleocr.aistudio-app.com/api/v2/ocr/jobs"
+# VL1.6 / VL1.8 统一走 Spotting 任务，直接返回文本行四点坐标。
+# 提交给官方 API 时仍使用真实模型名；不再保留 -Spotting 别名。
 PADDLE_V1_URLS = {
     'PP-OCRv5':        'https://c3r4i3u4t7z5ker2.aistudio-app.com/ocr',
     'PaddleOCR-VL-1.5': 'https://s7ve14o0obv1g0k0.aistudio-app.com/layout-parsing',
@@ -1011,7 +1022,9 @@ class OCRServer(http.server.BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         route = urlsplit(self.path).path
-        if route == '/api/runtime-logs/history/day':
+        if route == '/api/runtime-logs/history/session':
+            self._delete_runtime_log_history_session()
+        elif route == '/api/runtime-logs/history/day':
             self._delete_runtime_log_history_day()
         elif route == '/api/runtime-logs/history/all':
             self._delete_runtime_log_history_all()
@@ -1066,7 +1079,9 @@ class OCRServer(http.server.BaseHTTPRequestHandler):
         """Return aggregated startup, backend and packaged-runtime diagnostics."""
         try:
             session = _RUNTIME_LOG_SESSION or {}
-            result = _snapshot_runtime_log_session(str(session.get('clientLog') or ''))
+            result = _snapshot_runtime_log_session(
+                str(session.get('clientLog') or ''), str(session.get('clientInfoLog') or '')
+            )
             session = _RUNTIME_LOG_SESSION or {}
             result['sessionId'] = session.get('id')
             result['startedAt'] = session.get('startedAt')
@@ -1079,7 +1094,9 @@ class OCRServer(http.server.BaseHTTPRequestHandler):
         try:
             body = self._read_body()
             data = json.loads(body.decode('utf-8')) if body else {}
-            result = _snapshot_runtime_log_session(str(data.get('clientLog') or ''))
+            result = _snapshot_runtime_log_session(
+                str(data.get('clientLog') or ''), str(data.get('clientInfoLog') or '')
+            )
             self._send_json(200, {
                 'saved': True, 'sessionId': (_RUNTIME_LOG_SESSION or {}).get('id'),
                 'updatedAt': result.get('generatedAt'),
@@ -1132,6 +1149,20 @@ class OCRServer(http.server.BaseHTTPRequestHandler):
             })
         except Exception as exc:
             self._send_json(400, {'error': f'无法读取日期日志：{type(exc).__name__}: {exc}'})
+
+    def _delete_runtime_log_history_session(self):
+        try:
+            session_id = parse_qs(urlsplit(self.path).query).get('id', [''])[0]
+            if not re.fullmatch(r'[a-f0-9]{32}', session_id):
+                raise ValueError('运行记录编号无效')
+            if session_id == str((_RUNTIME_LOG_SESSION or {}).get('id') or ''):
+                self._send_json(409, {'error': '当前运行日志不能单独删除'})
+                return
+            with _RUNTIME_LOG_HISTORY_LOCK:
+                _delete_runtime_log_session(session_id)
+            self._send_json(200, {'deleted': 1, 'id': session_id})
+        except Exception as exc:
+            self._send_json(400, {'error': f'删除这次运行日志失败：{type(exc).__name__}: {exc}'})
 
     def _delete_runtime_log_history_day(self):
         try:
@@ -1188,7 +1219,9 @@ class OCRServer(http.server.BaseHTTPRequestHandler):
                     'errorCount': len(error_pattern.findall(safe_text)),
                 }
             else:
-                result = _build_runtime_log_text(str(data.get('clientLog') or ''))
+                result = _build_runtime_log_text(
+                    str(data.get('clientLog') or ''), client_info_log=str(data.get('clientInfoLog') or '')
+                )
             output_dir = _runtime_project_directory()
             output_dir.mkdir(parents=True, exist_ok=True)
             stamp = time.strftime('%Y%m%d-%H%M%S')
@@ -1871,7 +1904,10 @@ class OCRServer(http.server.BaseHTTPRequestHandler):
                 response_finished = time.perf_counter()
                 _trace(request_id, '响应写回完成', request_started, write=f'{response_finished - response_started:.3f}s', total=f'{response_finished - request_started:.3f}s')
                 return
-            if model in ('PaddleOCR-VL-1.8', 'PaddleOCR-VL-1.6', 'PP-StructureV3', 'PP-OCRv6'):
+            if model in ('PaddleOCR-VL-1.6', 'PaddleOCR-VL-1.8'):
+                # VL 默认走 Spotting，返回行级四点坐标。
+                result = self._ocr_v2(base64_str, token, model, spotting=True)
+            elif model in ('PP-StructureV3', 'PP-OCRv6'):
                 result = self._ocr_v2(base64_str, token, model)
             else:
                 url = PADDLE_V1_URLS.get(model, list(PADDLE_V1_URLS.values())[0])
@@ -2195,11 +2231,27 @@ class OCRServer(http.server.BaseHTTPRequestHandler):
             text = data.get('text', '') or data.get('result', {}).get('text', '')
         return {'text': text or '未识别到文字', 'results': results}
 
-    def _ocr_v2(self, base64_str, token, model):
-        """V2 异步 — 提交任务轮询"""
+    def _ocr_v2(self, base64_str, token, model, spotting=False):
+        """V2 异步 — 提交任务轮询。spotting=True 时请求 VL 行级四点坐标。"""
         raw = base64.b64decode(base64_str)
         extension, mime_type = _detect_upload_image_format(raw)
         boundary = f'----Boundary{int(time.time() * 1000)}'
+        optional_payload = {
+            'useDocOrientationClassify': False,
+            'useDocUnwarping': False,
+            'useChartRecognition': False,
+        }
+        if spotting:
+            # promptLabel 仅在 useLayoutDetection=False 时生效；此时 markdown 为空，
+            # 文本需从 spotting_res.rec_texts 组装。
+            optional_payload.update({
+                'useLayoutDetection': False,
+                'promptLabel': 'spotting',
+                'temperature': 0,
+            })
+        optional_json = json.dumps(optional_payload, separators=(',', ':'))
+        # model 即真实模型名（VL1.6 / VL1.8），直接提交。
+        request_model = model
         parts = (
             f'--{boundary}\r\n'
             f'Content-Disposition: form-data; name="file"; filename="image.{extension}"\r\n'
@@ -2207,10 +2259,10 @@ class OCRServer(http.server.BaseHTTPRequestHandler):
         ).encode() + raw + (
             f'\r\n--{boundary}\r\n'
             f'Content-Disposition: form-data; name="model"\r\n\r\n'
-            f'{model}\r\n'
+            f'{request_model}\r\n'
             f'--{boundary}\r\n'
             f'Content-Disposition: form-data; name="optionalPayload"\r\n\r\n'
-            f'{{"useDocOrientationClassify":false,"useDocUnwarping":false,"useChartRecognition":false}}\r\n'
+            f'{optional_json}\r\n'
             f'--{boundary}--\r\n'
         ).encode()
 
@@ -2244,7 +2296,7 @@ class OCRServer(http.server.BaseHTTPRequestHandler):
                 layout_results = []
                 fine_items = []
 
-                def _bbox_to_location(box):
+                def _bbox_to_location(box, source='paddle_v2_rec'):
                     if not isinstance(box, (list, tuple)) or len(box) < 2:
                         return None
                     try:
@@ -2264,7 +2316,7 @@ class OCRServer(http.server.BaseHTTPRequestHandler):
                         return {
                             'left': left, 'top': top,
                             'width': right - left, 'height': bottom - top,
-                            'normalized': False, 'source': 'paddle_v2_rec'
+                            'normalized': False, 'source': source
                         }
                     except Exception:
                         return None
@@ -2277,6 +2329,30 @@ class OCRServer(http.server.BaseHTTPRequestHandler):
                     print(f'[ocr_server] V2 jsonl 行 keys: {list(parsed.keys())}', flush=True)
                     if result_obj:
                         print(f'[ocr_server] result keys: {list(result_obj.keys())}', flush=True)
+
+                    # Spotting opt-in: VL 原生文本行四点坐标。markdown/parsing_res_list
+                    # 在该模式下为空，文本必须从 spotting_res.rec_texts 组装。
+                    if spotting:
+                        for r in result_obj.get('layoutParsingResults', []):
+                            pruned = r.get('prunedResult', {}) or {}
+                            sp = pruned.get('spotting_res') or r.get('spotting_res') or {}
+                            texts = sp.get('rec_texts') or []
+                            polys = sp.get('rec_polys') or []
+                            for idx, raw_text in enumerate(texts):
+                                txt = str(raw_text or '').strip()
+                                poly = polys[idx] if idx < len(polys) else None
+                                loc = _bbox_to_location(poly, source='paddle_v2_spotting')
+                                if not txt or not loc:
+                                    continue
+                                item = {'text': txt, 'location': loc}
+                                if (isinstance(poly, (list, tuple)) and poly
+                                        and isinstance(poly[0], (list, tuple))):
+                                    item['polygon'] = [
+                                        [float(pt[0]), float(pt[1])]
+                                        for pt in poly
+                                        if isinstance(pt, (list, tuple)) and len(pt) >= 2
+                                    ]
+                                fine_items.append(item)
 
                     # Fine OCR coordinates: this is the verified PP-OCRv6 text-layer source.
                     for ocr in result_obj.get('ocrResults', []):
@@ -2321,7 +2397,7 @@ class OCRServer(http.server.BaseHTTPRequestHandler):
                             if mt:
                                 layout_text_parts.append(mt)
 
-                if model == 'PP-OCRv6' and fine_items:
+                if (spotting or model == 'PP-OCRv6') and fine_items:
                     tall_count = sum(1 for it in fine_items if it['location']['height'] > it['location']['width'] * 1.2)
                     is_vertical = tall_count >= max(1, int(len(fine_items) * 0.45 + 0.999))
                     if is_vertical:
@@ -2330,7 +2406,8 @@ class OCRServer(http.server.BaseHTTPRequestHandler):
                         fine_items.sort(key=lambda it: (it['location']['top'] + it['location']['height'] / 2.0, it['location']['left']))
                     text = '\n'.join(it['text'] for it in fine_items)
                     results = fine_items
-                    print(f'[ocr_server] PP-OCRv6 使用精细OCR坐标: {len(results)} 项, vertical={is_vertical}', flush=True)
+                    label = 'Spotting 行坐标' if spotting else 'PP-OCRv6 精细坐标'
+                    print(f'[ocr_server] {label}: {len(results)} 项, vertical={is_vertical}', flush=True)
                 else:
                     text = '\n\n'.join(part for part in layout_text_parts if part)
                     results = layout_results
