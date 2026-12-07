@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+import base64
 import http.server
 import json
 import mimetypes
@@ -357,6 +358,38 @@ class NoCacheHandler(http.server.SimpleHTTPRequestHandler):
         self.wfile.write(body)
         self.close_connection = True
 
+    def _handle_vl_char_align(self):
+        """VL spotting 行级条目 → 逐字框细化（本地 paddle 优先，缺则远程 rec）。
+
+        请求: {"image": dataURL|base64, "items": [{text, location}, ...], "token": "..."}
+        响应: {"results": [字级/行级条目]}；功能不可用时 results 为 null。
+        """
+        try:
+            try:
+                from .char_align import enrich_spotting_items
+            except ImportError:
+                from char_align import enrich_spotting_items
+            length = int(self.headers.get('Content-Length', '0') or 0)
+            if length <= 0 or length > 96 * 1024 * 1024:
+                raise ValueError('invalid request size')
+            payload = json.loads(self.rfile.read(length).decode('utf-8'))
+            image_data = str(payload.get('image') or '')
+            items = payload.get('items') or []
+            token = str(payload.get('token') or '')
+            if not image_data or not isinstance(items, list):
+                raise ValueError('image and items required')
+            raw = base64.b64decode(
+                image_data.split(',', 1)[1] if ',' in image_data else image_data
+            )
+            refined = enrich_spotting_items(raw, items, token=token)
+            self._send_json(200, {'results': refined})
+        except Exception as exc:
+            print(f'[vl-char-align] 逐字细化失败，保持行级坐标: {type(exc).__name__}: {exc}', flush=True)
+            try:
+                self._send_json(200, {'results': None, 'error': f'{type(exc).__name__}: {exc}'})
+            except Exception:
+                pass
+
     def do_GET(self):
         route = urlsplit(self.path).path
         if route == '/api/feedback/mine':
@@ -479,6 +512,20 @@ class NoCacheHandler(http.server.SimpleHTTPRequestHandler):
             return
         if route == '/api/remote-proxy':
             self._handle_remote_proxy()
+            return
+        if route == '/api/vl-char-align':
+            self._handle_vl_char_align()
+            return
+        if route == '/api/frontend-log':
+            try:
+                length = int(self.headers.get('Content-Length', '0') or 0)
+                raw = self.rfile.read(length) if length > 0 else b''
+                msg = json.loads(raw.decode('utf-8') or '{}')
+                text = str(msg.get('m') or '')[:500]
+                print(f'[front] {text}', flush=True)
+            except Exception as exc:
+                print(f'[front] 日志接收失败: {exc}', flush=True)
+            self._send_json(200, {'ok': True})
             return
         allowed_routes = {
             '/__mike/open-document', '/__mike/register-document',

@@ -11,8 +11,10 @@ import http.server
 import socketserver
 import urllib.request
 import urllib.error
+import webbrowser
 import json
 import base64
+import hashlib
 import time
 import re
 import ssl
@@ -718,6 +720,201 @@ def _pdfs_download_directory():
         target = Path.home() / 'Downloads'
     target.mkdir(parents=True, exist_ok=True)
     return target.resolve()
+
+
+_MIKE_DESKTOP_UPDATE_NOTICE_URL = 'https://gujimi.cn/api/announcement'
+_MIKE_UPDATE_MAX_PACKAGE_BYTES = 2 * 1024 * 1024 * 1024
+
+
+def _mike_update_host_allowed(host):
+    host = str(host or '').lower().rstrip('.')
+    return (
+        host == 'gujimi.cn' or host.endswith('.gujimi.cn')
+        or host == 'github.com' or host.endswith('.github.com')
+        or host == 'githubusercontent.com' or host.endswith('.githubusercontent.com')
+        or host == 'aliyuncs.com' or host.endswith('.aliyuncs.com')
+        or host == 'gitee.com' or host.endswith('.gitee.com')
+        or host == 'lanzoum.com' or host.endswith('.lanzoum.com')
+    )
+
+def _mike_is_lanzoum_share_host(host):
+    host = str(host or '').lower().rstrip('.')
+    return host == 'lanzoum.com' or host.endswith('.lanzoum.com')
+
+
+def _mike_fetch_desktop_update_notice():
+    """Read the public, agent-managed update notice; never sends local settings."""
+    separator = '&' if '?' in _MIKE_DESKTOP_UPDATE_NOTICE_URL else '?'
+    url = _MIKE_DESKTOP_UPDATE_NOTICE_URL + separator + '_=' + str(int(time.time() * 1000))
+    request = urllib.request.Request(url, headers={
+        'Accept': 'application/json',
+        'Cache-Control': 'no-cache',
+        'Pragma': 'no-cache',
+        'User-Agent': 'MikeOCR-Desktop-Update/1.0',
+    })
+    with urllib.request.urlopen(request, timeout=6) as response:
+        final = urlsplit(response.geturl())
+        if final.scheme.lower() != 'https' or final.hostname != 'gujimi.cn':
+            raise ValueError('更新公告地址重定向到非官方站点')
+        payload = response.read(64 * 1024 + 1)
+    if len(payload) > 64 * 1024:
+        raise ValueError('更新公告文件过大')
+    notice = json.loads(payload.decode('utf-8-sig'))
+    if not isinstance(notice, dict) or notice.get('enabled') is not True:
+        return {'enabled': False}
+    content = str(notice.get('content') or '').strip()[:5000]
+    published_at = str(notice.get('published_at') or '').strip()[:32]
+    push_version = str(notice.get('push_version') or '').strip()[:64]
+    download_url = str(notice.get('download_url') or '').strip()[:2048]
+    filename = str(notice.get('file_name') or '').strip()[:180]
+    sha256 = str(notice.get('sha256') or '').strip().lower()
+    if not content:
+        raise ValueError('更新公告缺少公告内容')
+    if download_url:
+        parsed_download = urlsplit(download_url)
+        if (parsed_download.scheme.lower() != 'https'
+                or not _mike_update_host_allowed(parsed_download.hostname)
+                or parsed_download.username or parsed_download.password):
+            raise ValueError('更新公告中的官方下载地址无效')
+    if sha256 and not re.fullmatch(r'[0-9a-f]{64}', sha256):
+        raise ValueError('更新公告中的 SHA-256 格式无效')
+    return {
+        'enabled': True,
+        'content': content,
+        'publishedAt': published_at,
+        'pushVersion': push_version,
+        'downloadUrl': download_url,
+        'fileName': filename,
+        'sha256': sha256,
+    }
+
+
+def _mike_update_download_directory():
+    """Return the Windows Downloads known folder, including user redirection."""
+    if os.name == 'nt':
+        try:
+            import winreg
+            key_path = r'Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders'
+            folder_id = '{374DE290-123F-4565-9164-39C4925E467B}'
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path) as key:
+                value, _ = winreg.QueryValueEx(key, folder_id)
+            directory = Path(os.path.expandvars(str(value))).expanduser()
+        except Exception:
+            directory = Path.home() / 'Downloads'
+    else:
+        directory = Path.home() / 'Downloads'
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory.resolve()
+
+
+def _mike_download_desktop_update(download_url, filename='', expected_sha256=''):
+    """Download an agent-published package to Downloads and open that folder."""
+    parsed = urlsplit(str(download_url or '').strip())
+    if (parsed.scheme.lower() != 'https' or not _mike_update_host_allowed(parsed.hostname)
+            or parsed.username or parsed.password):
+        raise ValueError('仅允许从 HTTPS 官方更新地址下载软件包')
+    if _mike_is_lanzoum_share_host(parsed.hostname):
+        try:
+            opened = webbrowser.open(str(download_url).strip(), new=2)
+        except Exception as exc:
+            raise ValueError('无法打开蓝奏云分享页，请复制链接到浏览器下载') from exc
+        if not opened:
+            raise ValueError('无法打开蓝奏云分享页，请复制链接到浏览器下载')
+        return {'ok': True, 'openedInBrowser': True}
+    raw_name = str(filename or '').strip()
+    if not raw_name:
+        raw_name = unquote(parsed.path.rsplit('/', 1)[-1])
+    raw_name = Path(raw_name.replace('\\', '/')).name
+    raw_name = re.sub(r'[\x00-\x1f<>:"/\\|?*]+', '_', raw_name).strip().rstrip('. ')
+    if not raw_name or raw_name in ('.', '..') or len(raw_name) > 180:
+        raise ValueError('更新包文件名无效')
+    allowed_extensions = ('.exe', '.msi', '.zip', '.7z', '.rar')
+    extension = Path(raw_name).suffix.lower()
+    if extension not in allowed_extensions:
+        url_filename = unquote(parsed.path.rsplit('/', 1)[-1])
+        url_extension = Path(url_filename).suffix.lower()
+        if url_extension in allowed_extensions:
+            raw_name += url_extension
+            extension = url_extension
+        else:
+            raise ValueError('更新包格式仅支持 EXE、MSI、ZIP、7Z 或 RAR')
+    expected = str(expected_sha256 or '').strip().lower()
+    if expected and not re.fullmatch(r'[0-9a-f]{64}', expected):
+        raise ValueError('更新包 SHA-256 格式无效')
+
+    directory = _mike_update_download_directory()
+    stem = Path(raw_name).stem
+    target = directory / raw_name
+    counter = 1
+    while target.exists():
+        target = directory / f'{stem}_{counter}{extension}'
+        counter += 1
+    temporary = directory / f'.{target.name}.{uuid.uuid4().hex}.download'
+    request = urllib.request.Request(str(download_url).strip(), headers={
+        'Accept': 'application/octet-stream,application/zip,*/*',
+        'User-Agent': 'MikeOCR-Desktop-Update/1.0',
+    })
+    digest = hashlib.sha256()
+    total = 0
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            final = urlsplit(response.geturl())
+            if final.scheme.lower() != 'https' or not _mike_update_host_allowed(final.hostname):
+                raise ValueError('下载被重定向到未验证的站点')
+            content_type = str(response.headers.get('Content-Type') or '').split(';', 1)[0].strip().lower()
+            if content_type in ('text/html', 'application/json', 'text/plain'):
+                raise ValueError('官方下载地址返回的不是软件包文件')
+            try:
+                content_length = int(response.headers.get('Content-Length') or 0)
+            except (TypeError, ValueError):
+                content_length = 0
+            if content_length > _MIKE_UPDATE_MAX_PACKAGE_BYTES:
+                raise ValueError('软件包超过 2 GB，已取消下载')
+            with temporary.open('xb') as output:
+                while True:
+                    block = response.read(1024 * 1024)
+                    if not block:
+                        break
+                    total += len(block)
+                    if total > _MIKE_UPDATE_MAX_PACKAGE_BYTES:
+                        raise ValueError('软件包超过 2 GB，已取消下载')
+                    digest.update(block)
+                    output.write(block)
+                output.flush()
+                os.fsync(output.fileno())
+        if total == 0:
+            raise ValueError('下载文件为空')
+        actual_sha256 = digest.hexdigest()
+        if expected and actual_sha256 != expected:
+            raise ValueError('软件包 SHA-256 校验不匹配，已取消保存')
+        os.replace(temporary, target)
+    except Exception:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+    _record_mike_app_download(target.name)
+    folder_opened = False
+    try:
+        if os.name == 'nt':
+            os.startfile(str(directory))
+        elif sys.platform == 'darwin':
+            subprocess.Popen(['open', str(directory)])
+        else:
+            subprocess.Popen(['xdg-open', str(directory)])
+        folder_opened = True
+    except Exception:
+        pass
+    return {
+        'ok': True,
+        'name': target.name,
+        'directory': str(directory),
+        'sizeBytes': total,
+        'sha256': actual_sha256,
+        'folderOpened': folder_opened,
+    }
 
 
 def _mike_app_download_history_path():
@@ -1516,7 +1713,9 @@ class OCRServer(http.server.BaseHTTPRequestHandler):
                     image_doc.save(str(source_pdf), garbage=4, deflate=True)
                     image_doc.close()
 
-                from batch_ocr.ocr_master.batch_processor import _generate_dual_pdf
+                # PDF·S 文字层只依赖 PyMuPDF，走独立模块后在线模式（无本地 OCR
+                # 组件、无 batch_ocr 目录）也能导出，不用再拉整个 batch_processor。
+                from guji_ocr.services.dual_pdf import _generate_dual_pdf
                 pdfs_error = {}
                 if not _generate_dual_pdf(
                     str(source_pdf),
@@ -2417,7 +2616,11 @@ class OCRServer(http.server.BaseHTTPRequestHandler):
                     # 打印前200字用于调试
                     for line in jl.strip().split('\n')[:2]:
                         print(f'[ocr_server] jsonl样例: {line[:300]}', flush=True)
-                return {'text': text or '未识别到文字', 'results': results}
+                payload = {'text': text or '未识别到文字', 'results': results}
+                if spotting and results is not fine_items and fine_items:
+                    # 保留行级 spotting 结果供前端需要行结构的流程使用
+                    payload['rawResults'] = fine_items
+                return payload
             elif s in ('failed', 'fail', 'error'):
                 raise Exception(pd['data'].get('errorMsg', '任务失败'))
         raise Exception('任务超时')

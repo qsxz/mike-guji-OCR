@@ -2342,12 +2342,17 @@
                 loadConfig();
                 console.log('[初始化] 配置加载完成');
 
-                // 开源版固定以普通 OCR 模式启动，并纠正历史配置中自动进入 AI 研读/测评模式的设置
+                // 当前精简构建固定以普通 OCR 模式启动，并纠正历史配置中自动进入 AI 研读/测评模式的设置
                 setTimeout(function(){ switchOcrMode('mike'); }, 100);
 
                 // 加载软件名称
                 loadSoftwareName();
-                // 加载保存的主题
+                // 升级后首次启动将默认主题迁移为“青简”；之后继续恢复用户主动选择的主题。
+                var themeDefaultMigrationKey = 'mike_default_theme_qingjian_v1';
+                if (sGet(themeDefaultMigrationKey) !== '1') {
+                    sSet('ocrTheme', 'qingjian');
+                    sSet(themeDefaultMigrationKey, '1');
+                }
                 var savedTheme = sGet('ocrTheme') || 'qingjian';
                 if (savedTheme !== 'light' && savedTheme !== 'dark' && savedTheme !== 'scholar' && savedTheme !== 'print' && savedTheme !== 'qingjian') savedTheme = 'qingjian';
                 (function(theme) {
@@ -2501,7 +2506,7 @@
         // 各OCR引擎/模型实测耗时映射（秒）
         var OCR_EXPECTED_SECONDS = {
             '百度OCR': 2, '看典 OCR': 16.5, '看典OCR-v2': 16.5, '看典-beta': 16.5, '看典-default': 16.5, '认字儿OCR': 20, 'mineru': 18, 'kandian beta': 16.5, 'kandian default': 16.5, 'kandian': 16.5, 'baidu': 2, 'renzier': 20, 'firered': 12, 'FireRed OCR': 12, 'FireRed-OCR': 12,
-            'PaddleOCR-VL-1.8': 8, 'PaddleOCR-VL-1.6': 16, 'PaddleOCR-VL-1.8包年': 5, 'PaddleOCR-VL-1.8（套餐）': 5,
+            'PaddleOCR-Mix': 35, 'PaddleOCR-VL-1.8': 8, 'PaddleOCR-VL-1.6': 16, 'PaddleOCR-VL-1.8包年': 5, 'PaddleOCR-VL-1.8（套餐）': 5,
             'PP-OCRv6（本地m-精确）': 42.5, 'PP-OCRv6（本地m-均衡）': 22.5, 'PP-OCRv6（本地s-极速）': 6,
             'PP-OCRv6 (本地)': 42.5, 'ppocr_v6_local': 42.5, 'PP-OCRv6': 16,
             'PaddleOCR': 5,
@@ -2523,7 +2528,7 @@
             '看典 OCR': [3, 30], '看典OCR': [3, 30], 'kandian': [3, 30],
             'Hy4 flash': [5, 10], 'hy4-flash': [5, 10],
             'Hy4': [8, 15], 'HY4': [8, 15], 'hy4': [8, 15],
-            'PaddleOCR-VL-1.8': [2, 15], 'PaddleOCR-VL-1.6': [2, 30], 'PP-OCRv6': [2, 30],
+            'PaddleOCR-Mix': [10, 60], 'PaddleOCR-VL-1.8': [2, 15], 'PaddleOCR-VL-1.6': [2, 30], 'PP-OCRv6': [2, 30],
             'DeepSeek Flash': [3, 10], 'deepseek-flash': [3, 10]
         };
 ;
@@ -2784,7 +2789,7 @@
         var ocrLeftPanelCollapsed = false;
 ;
 
-        // 公开源码版不包含 OCR 测评面板；保留最小状态对象以兼容旧配置。
+        // 当前精简构建不包含 OCR 测评面板；保留最小状态对象以兼容旧配置。
         var ocrEvalState = { mode: 'hidden' };
 ;
 
@@ -2804,7 +2809,7 @@
 
 
 
-        // 公开源码版保留主页 OCR 与 AI 古文研读两种视图。
+        // 当前精简构建保留主页 OCR 与 AI 古文研读两种视图。
         var plocrState = { visible: false };
 ;
 

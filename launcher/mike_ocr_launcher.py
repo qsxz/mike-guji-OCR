@@ -17,7 +17,7 @@ import socket
 import tempfile
 import urllib.request
 import urllib.error
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 # A frozen portable runtime must not import arbitrary per-user Python packages.
 # This is set before the launcher adds any bundled runtime paths and keeps
@@ -58,6 +58,7 @@ def _load_preferred_http_port():
 
 PORT_HTTP = _load_preferred_http_port()
 PORT_UI = int(os.environ.get('MIKE_UI_PORT', '6790'))
+PORT_PLO = int(os.environ.get('MIKE_PLO_OCR_PORT', '6793'))
 PORT_OCR = int(os.environ.get('MIKE_OCR_PORT', '8082'))
 ACCOUNT_BASE_INTEGRATION_DEFAULT = 'https://auth.mikeshuang.xyz/cloud-auth'
 
@@ -500,6 +501,28 @@ def add_runtime_paths(base):
     return batch_dir
 
 
+
+def optional_module_capabilities(base=None):
+    """Return availability of optional reader features without importing them."""
+    base = base or _source_base_dir()
+    eval_dir = os.path.join(base, 'ocr_eval')
+    batch_dir = os.path.join(base, 'batch_ocr')
+    eval_ready = (
+        os.path.isfile(os.path.join(eval_dir, 'reader-ocr-eval.js'))
+        and os.path.isfile(os.path.join(eval_dir, 'reader-ocr-eval.css'))
+    )
+    batch_ready = (
+        os.path.isfile(os.path.join(batch_dir, 'worker', 'server.py'))
+        and os.path.isfile(os.path.join(batch_dir, 'paddleocr_ui', 'server.py'))
+    )
+    return {'ocrEval': bool(eval_ready), 'plocr': bool(eval_ready and batch_ready)}
+
+
+def optional_service_available(service, base=None):
+    """Check the files needed by a background optional service."""
+    return service in ('ui', 'worker', 'plocr') and optional_module_capabilities(base)['plocr']
+
+
 def configure_packaged_model_root(base):
     """Use adjacent models when supplied, otherwise fall back to embedded models."""
     if os.environ.get('PPOCR_V6_MODEL_DIR') or os.environ.get('MIKE_OCR_MODEL_PACKAGES_DIR'):
@@ -619,6 +642,20 @@ def start_http_server(on_bound=None):
             def __init__(self, *args, **kwargs):
                 super().__init__(*args, directory=single_dir, **kwargs)
 
+            def translate_path(self, path):
+                """Serve the root-level OCR evaluation module alongside guji_ocr."""
+                route = unquote(urlsplit(path).path)
+                prefix = '/ocr_eval/'
+                if route.startswith(prefix):
+                    module_root = (Path(single_dir).parent / 'ocr_eval').resolve()
+                    relative = route[len(prefix):]
+                    candidate = (module_root / relative).resolve()
+                    if candidate == module_root or module_root in candidate.parents:
+                        return str(candidate)
+                    return str(module_root / '__invalid_path__')
+                return super().translate_path(path)
+
+
             def _send_json(self, status, payload):
                 body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
                 self.send_response(status)
@@ -637,8 +674,98 @@ def start_http_server(on_bound=None):
                 self.end_headers()
                 self.close_connection = True
 
+            def _handle_vl_char_align(self):
+                """VL spotting 行级条目 → 逐字框细化（本地 paddle 优先，缺则远程 rec）。
+
+                请求: {"image": dataURL|base64, "items": [{text, location}, ...], "token": "..."}
+                响应: {"results": [字级/行级条目]}；功能不可用时 results 为 null。
+                与 guji_ocr/services/server.py 的同名端点保持一致；本处理器才是
+                18802 主页面的实际服务端（services/server.py 仅服务其他模式）。
+                """
+                try:
+                    try:
+                        import guji_ocr.services.char_align as _char_align_mod
+                        from guji_ocr.services.char_align import enrich_spotting_items
+                    except ImportError:
+                        import char_align as _char_align_mod
+                        from char_align import enrich_spotting_items
+                    # 注入运行日志通道：源码模式 print 不进 mike_ocr.log，
+                    # char_align 的逐行诊断必须走 launcher 的 log()。
+                    try:
+                        _char_align_mod._STATE['log_fn'] = log
+                    except Exception:
+                        pass
+                    length = int(self.headers.get('Content-Length', '0') or 0)
+                    if length <= 0 or length > 96 * 1024 * 1024:
+                        raise ValueError('invalid request size')
+                    payload = json.loads(self.rfile.read(length).decode('utf-8'))
+                    image_data = str(payload.get('image') or '')
+                    items = payload.get('items') or []
+                    token = str(payload.get('token') or '')
+                    if not image_data or not isinstance(items, list):
+                        raise ValueError('image and items required')
+                    import base64
+                    raw = base64.b64decode(
+                        image_data.split(',', 1)[1] if ',' in image_data else image_data
+                    )
+                    refined = enrich_spotting_items(raw, items, token=token)
+                    try:
+                        n_char = sum(1 for it in (refined or [])
+                                     if (it.get('location') or {}).get('source') == 'paddle_vl_char')
+                        log(f"[vl-char-align] 输入 {len(items)} 行 → 字级 {n_char} "
+                            f"+ 行级回退 {len(refined or []) - n_char}")
+                    except Exception:
+                        pass
+                    self._send_json(200, {'results': refined})
+                except Exception as exc:
+                    log(f'[vl-char-align] 逐字细化失败，保持行级坐标: {type(exc).__name__}: {exc}')
+                    try:
+                        self._send_json(200, {'results': None, 'error': f'{type(exc).__name__}: {exc}'})
+                    except Exception:
+                        pass
+
             def do_GET(self):
                 route = urlsplit(self.path).path
+
+                if route == '/api/optional-modules.js':
+                    capabilities = optional_module_capabilities(base)
+                    script = (
+                        'window.__mikeOptionalModules = '
+                        + json.dumps(capabilities, ensure_ascii=True)
+                        + ';'
+                    )
+                    if not capabilities['ocrEval']:
+                        script += (
+                            "['ocrEvalShow','ocrEvalHide','ocrEvalCancel','ocrEvalSaveState',"
+                            "'ocrEvalScheduleRenderAll','ocrEvalRenderCards','ocrEvalResetSummarySort',"
+                            "'ocrEvalRenderSummary','ocrEvalRefreshDiffCache','plocrShow','plocrHide']"
+                            ".forEach(function(n){if(typeof window[n]!=='function')window[n]=function(){};});"
+                            "if(typeof window.ocrEvalComputeErrors!=='function')window.ocrEvalComputeErrors=function(){return [];};"
+                        )
+                    body = script.encode('ascii')
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'application/javascript; charset=utf-8')
+                    self.send_header('Content-Length', str(len(body)))
+                    self.send_header('Cache-Control', 'no-store')
+                    self.send_header('Connection', 'close')
+                    self.end_headers()
+                    self.wfile.write(body)
+                    self.close_connection = True
+                    return
+
+                # The shared page references these optional assets unconditionally.
+                # If evaluation is omitted, return empty successful responses to
+                # keep a normal-reader startup quiet in Chromium.
+                if route.startswith('/ocr_eval/') and not optional_module_capabilities(base)['ocrEval']:
+                    self.send_response(200)
+                    content_type = 'text/css; charset=utf-8' if route.lower().endswith('.css') else 'application/javascript; charset=utf-8'
+                    self.send_header('Content-Type', content_type)
+                    self.send_header('Content-Length', '0')
+                    self.send_header('Cache-Control', 'no-store')
+                    self.send_header('Connection', 'close')
+                    self.end_headers()
+                    self.close_connection = True
+                    return
 
                 if route == '/api/feedback/mine':
                     try:
@@ -683,6 +810,16 @@ def start_http_server(on_bound=None):
                     if selected_url != reader_url:
                         self._redirect(selected_url)
                         return
+
+                if route == '/__mike/desktop-prefs':
+                    # Reader page → shell bridge for the 关闭后最小化至托盘 option.
+                    # WebView 的 pywebview API 未必在页面脚本前注入，改用同源 HTTP。
+                    try:
+                        from guji_ocr.services.windows_speech import load_close_to_tray
+                        self._send_json(200, {'desktop': True, 'closeToTray': load_close_to_tray()})
+                    except Exception as exc:
+                        self._send_json(500, {'desktop': True, 'error': type(exc).__name__})
+                    return
 
                 if route == '/__mike/next-document':
                     document = _pop_external_document()
@@ -732,6 +869,20 @@ def start_http_server(on_bound=None):
 
             def do_POST(self):
                 route = urlsplit(self.path).path
+                if route == '/api/frontend-log':
+                    # 前端诊断信标：写入运行日志（[front] 行），用于定位 OCR 流程分支。
+                    try:
+                        length = int(self.headers.get('Content-Length', '0') or 0)
+                        raw = self.rfile.read(length) if 0 < length <= 65536 else b''
+                        msg = json.loads(raw.decode('utf-8') or '{}')
+                        log('[front] ' + str(msg.get('m') or '')[:500])
+                    except Exception as exc:
+                        log('[front] 日志接收失败: ' + type(exc).__name__)
+                    self._send_json(200, {'ok': True})
+                    return
+                if route == '/api/vl-char-align':
+                    self._handle_vl_char_align()
+                    return
                 if route == '/api/feedback':
                     origin = self.headers.get('Origin', '')
                     allowed_origins = {
@@ -771,6 +922,7 @@ def start_http_server(on_bound=None):
                     '/__mike/export-file',
                     '/__mike/open-config-folder',
                     '/__mike/open-export-folder',
+                    '/__mike/desktop-prefs',
                 }
                 if route not in allowed_routes:
                     super().do_POST()
@@ -812,6 +964,12 @@ def start_http_server(on_bound=None):
                         raise ValueError('JSON object required')
                     if route == '/__mike/export-config':
                         self._send_json(200, _mike_save_config_export(payload))
+                    elif route == '/__mike/desktop-prefs':
+                        from guji_ocr.services.windows_speech import save_close_to_tray
+                        if 'closeToTray' not in payload:
+                            raise ValueError('closeToTray required')
+                        value = save_close_to_tray(bool(payload.get('closeToTray')))
+                        self._send_json(200, {'ok': True, 'closeToTray': value})
                     elif route in {'/__mike/open-config-folder', '/__mike/open-export-folder'}:
                         directory = _mike_open_config_export_directory()
                         self._send_json(200, {'opened': True, 'folder': str(directory)})
@@ -915,14 +1073,39 @@ def start_ocr():
 
 
 def start_ui_gateway():
-    # The open-source reader does not ship the separate batch OCR account UI.
-    log('[UI] excluded from open-source edition')
-
+    base = _source_base_dir()
+    if not optional_service_available('ui', base):
+        return
+    try:
+        import runpy
+        add_runtime_paths(base)
+        configure_account_service_base()
+        os.environ.setdefault('MIKE_PLO_OCR_URL', f'http://127.0.0.1:{PORT_PLO}')
+        from paddleocr_ui import server as ui_server
+        log(f'[UI] OK port={PORT_UI}, worker={os.environ.get("MIKE_PLO_OCR_URL")}')
+        ui_server.run_server(host='127.0.0.1', port=PORT_UI, open_browser=False)
+    except Exception as e:
+        log(f'[UI] ERR: {e}')
+        import traceback
+        log(traceback.format_exc())
 
 def start_plocr():
-    # Kept as a compatibility no-op for callers from older launch scripts.
-    log('[PLO] excluded from open-source edition')
-
+    base = _source_base_dir()
+    if not optional_service_available('worker', base):
+        return
+    try:
+        import runpy
+        base = _source_base_dir()
+        os.environ['MIKE_PLO_EMBEDDED'] = '1'
+        os.environ['MIKE_PLO_OCR_PORT'] = str(PORT_PLO)
+        batch_dir = add_runtime_paths(base)
+        server_path = os.path.join(batch_dir, 'worker', 'server.py')
+        log(f'[PLO] CWD: {batch_dir}')
+        runpy.run_path(server_path, run_name='__main__')
+    except Exception as e:
+        log(f'[PLO] ERR: {e}')
+        import traceback
+        log(traceback.format_exc())
 
 def _windows_local_appdata():
     configured = os.environ.get('LOCALAPPDATA')
@@ -1572,7 +1755,7 @@ if __name__ == '__main__':
     ocr_thread.start()
     if not MINIMAL_MODE:
         # Batch OCR and its account UI are intentionally not started here.
-        log('[PLO] excluded from open-source edition')
+        log('[PLO] excluded from this build')
     log('Threads started')
 
     html_name = quote(MAIN_HTML)

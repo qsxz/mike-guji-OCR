@@ -123,7 +123,8 @@ def defaults():
                        'subfolder': True, 'installed': False} for i in range(3)],
             'screenshot': {'enabled': False, 'hotkey': DEFAULT_HOTKEY, 'engine': '',
                            'sound_enabled': False, 'sound_effect': 'ding', 'sound_volume': 50,
-                           'history_dir': str(default_documents_path())}}
+                           'history_dir': str(default_documents_path()),
+                           'result_window_width': 704, 'result_window_height': 540}}
 
 
 def normalize_menu_name(name):
@@ -157,10 +158,18 @@ def validate_settings(value):
     hotkey = str(screenshot.get('hotkey', DEFAULT_HOTKEY))
     parse_hotkey(hotkey)
     effect, volume = quick_ocr_sound.validate_options(screenshot.get('sound_effect', 'ding'), screenshot.get('sound_volume', 50))
+    def result_dimension(name, default, minimum):
+        try:
+            value = int(float(screenshot.get(name, default)))
+        except (TypeError, ValueError, OverflowError):
+            value = default
+        return max(minimum, min(4096, value))
     result['screenshot'] = dict(enabled=bool(screenshot.get('enabled')), hotkey=hotkey,
                                 engine=str(screenshot.get('engine', ''))[:512],
                                 sound_enabled=bool(screenshot.get('sound_enabled', False)), sound_effect=effect, sound_volume=volume,
-                                history_dir=str(screenshot.get('history_dir') or default_documents_path())[:1024])
+                                history_dir=str(screenshot.get('history_dir') or default_documents_path())[:1024],
+                                result_window_width=result_dimension('result_window_width', 704, 420),
+                                result_window_height=result_dimension('result_window_height', 540, 280))
     if result['screenshot']['enabled'] and not result['screenshot']['engine']:
         raise ValueError('启用截图前请选择OCR引擎')
     return result
@@ -334,6 +343,37 @@ def clipboard_text():
     return outcome[0][1]
 
 
+def clipboard_content():
+    """Read a clipboard image first, otherwise return available plain text."""
+    outcome = []
+    def read():
+        try:
+            from System.Windows.Forms import Clipboard
+            if Clipboard.ContainsImage():
+                from System.Drawing.Imaging import ImageFormat
+                from System.IO import MemoryStream
+                image = Clipboard.GetImage()
+                stream = MemoryStream()
+                try:
+                    image.Save(stream, ImageFormat.Png)
+                    raw = bytes(stream.ToArray())
+                finally:
+                    stream.Dispose()
+                    image.Dispose()
+                outcome.append((True, {'kind': 'image', 'dataUrl': 'data:image/png;base64,' + base64.b64encode(raw).decode('ascii')}))
+            elif Clipboard.ContainsText():
+                outcome.append((True, {'kind': 'text', 'text': str(Clipboard.GetText())}))
+            else:
+                outcome.append((True, None))
+        except Exception as exc:
+            outcome.append((False, str(exc)))
+    thread = _sta(read)
+    thread.Join(5000)
+    if not outcome or not outcome[0][0]:
+        raise RuntimeError('剪贴板内容暂不可用，请稍后重试')
+    return outcome[0][1]
+
+
 def reserve_file(directory, stem, suffix):
     directory.mkdir(parents=True, exist_ok=True)
     for index in range(10000):
@@ -481,12 +521,12 @@ class QuickService:
         self.exit_requested = False
         self.last_error = ''
 
-    def add_history(self, text, elapsed, warning='', engine_name=''):
+    def add_history(self, text, elapsed, warning='', engine_name='', record_id=None):
         text = str(text or '')
         if not text.strip():
             return None
         record = {
-            'id': secrets.token_hex(8),
+            'id': str(record_id or secrets.token_hex(8)),
             'createdAt': _datetime.datetime.now().astimezone().isoformat(timespec='seconds'),
             'engineName': str(engine_name or '')[:200],
             'elapsed': round(float(elapsed or 0), 2),
@@ -494,6 +534,16 @@ class QuickService:
             'text': text[:4000000],
         }
         with self.history_lock:
+            if record_id:
+                for index, previous in enumerate(self.history):
+                    if previous.get('id') == str(record_id):
+                        record['createdAt'] = previous.get('createdAt') or record['createdAt']
+                        self.history[index] = record
+                        try:
+                            save_screenshot_history(self.history)
+                        except OSError:
+                            pass
+                        return copy.deepcopy(record)
             self.history = [*self.history, record][-SCREENSHOT_HISTORY_LIMIT:]
             try:
                 save_screenshot_history(self.history)
@@ -549,6 +599,27 @@ class QuickService:
             os.replace(temporary, settings_file)
             self.settings = proposed
         return str(path.resolve())
+
+    def set_result_window_size(self, width, height):
+        def bounded(value, default, minimum):
+            try:
+                value = int(float(value))
+            except (TypeError, ValueError, OverflowError):
+                value = default
+            return max(minimum, min(4096, value))
+        with self.save_lock:
+            proposed = copy.deepcopy(self.settings)
+            proposed['screenshot']['result_window_width'] = bounded(width, 704, 420)
+            proposed['screenshot']['result_window_height'] = bounded(height, 540, 280)
+            proposed = validate_settings(proposed)
+            settings_file = settings_path()
+            settings_file.parent.mkdir(parents=True, exist_ok=True)
+            temporary = settings_file.with_name('quick-ocr.' + secrets.token_hex(6) + '.tmp')
+            temporary.write_text(json.dumps(proposed, ensure_ascii=False, indent=2), encoding='utf-8')
+            os.replace(temporary, settings_file)
+            self.settings = proposed
+        return {'width': proposed['screenshot']['result_window_width'],
+                'height': proposed['screenshot']['result_window_height']}
 
     def history_export(self, record_id=None, fmt='txt', window=None):
         if fmt not in ('txt', 'md', 'docx'):
@@ -614,6 +685,14 @@ class QuickService:
             except queue.Full:
                 self.jobs.pop(job['id'], None)
                 raise ValueError('任务队列已满')
+
+    def enqueue_pasted_image(self, raw):
+        engine = str(self.settings.get('screenshot', {}).get('engine') or '').strip()
+        if not engine:
+            raise ValueError('请先在截图OCR设置中选择并保存识别引擎')
+        self._queue(dict(kind='screenshot', capture=raw,
+                         menu=dict(engine=engine, formats=['txt'])))
+        return True
 
     def next_job(self):
         try:
@@ -761,13 +840,13 @@ class QuickService:
 
     def show_result(self, text, elapsed, warning='', screenshot=None, engine_name='', pending=False):
         import webview
-        if not pending:
-            self.add_history(text, elapsed, warning, engine_name)
+        history_record = None if pending else self.add_history(text, elapsed, warning, engine_name)
+        history_id = history_record.get('id') if history_record else None
         api = self.result_api
         popup = self.result_window
         if api is not None and popup is not None:
             try:
-                api.update_result(text, elapsed, warning, screenshot, engine_name, pending)
+                api.update_result(text, elapsed, warning, screenshot, engine_name, pending, history_id)
                 try:
                     popup.show()
                     popup.restore()
@@ -780,19 +859,28 @@ class QuickService:
                 return popup
             except Exception:
                 self.result_window = self.result_api = None
-        api = ResultApi(self, text, elapsed, warning, screenshot, engine_name, pending)
+        api = ResultApi(self, text, elapsed, warning, screenshot, engine_name, pending, history_id)
         # 静态根是 guji_ocr/，主页面在 /reader/ 子路径下；结果页必须用站点根 URL，
         # 否则会拼出 /reader/quick_ocr/... 而 404。
         from urllib.parse import urlsplit as _urlsplit
         _parts = _urlsplit(self.reader_url)
         result_url = f'{_parts.scheme}://{_parts.netloc}'
+        screenshot_settings = self.settings.get('screenshot', {})
+        result_width = int(screenshot_settings.get('result_window_width') or 704)
+        result_height = int(screenshot_settings.get('result_window_height') or 540)
         popup = webview.create_window('米壳截图OCR结果', url=result_url + '/quick_ocr/quick_ocr_result.html',
-                                     width=704, height=540, min_size=(420, 280),
-                                     text_select=True, js_api=api, background_color='#ffffff')
+                                     width=result_width, height=result_height, min_size=(420, 280),
+                                     text_select=True, js_api=api, background_color='#ffffff',
+                                     frameless=True, easy_drag=False)
         api._window = popup
         self.result_window, self.result_api = popup, api
         self.result_windows[popup.uid] = popup
         def release_result():
+            self.persist_result_snapshot(api)
+            try:
+                self.set_result_window_size(popup.width, popup.height)
+            except Exception:
+                pass
             api._screenshot = None
             api.result_stop_reading()
             self.result_windows.pop(popup.uid, None)
@@ -1097,16 +1185,51 @@ class QuickService:
         return True
 
     def start_tray(self):
+        def _tray_icon_candidates():
+            """托盘图标候选路径：冻结包、源码运行、脚本所在目录都要能找到米壳图标。"""
+            candidates = []
+            meipass = getattr(sys, '_MEIPASS', '')
+            if meipass:
+                candidates.append(Path(meipass) / 'mike_logo.ico')
+                candidates.append(Path(meipass) / 'launcher' / 'mike_logo.ico')
+            here = Path(__file__).resolve()
+            candidates.append(here.parents[2] / 'launcher' / 'mike_logo.ico')
+            candidates.append(here.parents[1] / 'assets' / 'mike_logo.ico')
+            try:
+                candidates.append(Path(sys.argv[0]).resolve().parent / 'mike_logo.ico')
+            except Exception:
+                pass
+            return candidates
+
+        def _load_tray_icon(Icon):
+            """依次尝试：磁盘上的多尺寸米壳 ico → 内嵌副本 → exe 自带图标 → 系统默认图标。"""
+            for candidate in _tray_icon_candidates():
+                try:
+                    if candidate.is_file():
+                        return Icon(str(candidate))
+                except Exception:
+                    continue
+            try:
+                from ..services.tray_icon import ico_bytes
+                from System.IO import MemoryStream
+                return Icon(MemoryStream(ico_bytes()))
+            except Exception:
+                pass
+            if getattr(sys, 'frozen', False):
+                try:
+                    return Icon.ExtractAssociatedIcon(sys.executable)
+                except Exception:
+                    pass
+            return None
+
         def tray_loop():
             from System.Windows.Forms import NotifyIcon, ContextMenuStrip, ToolStripMenuItem, Application, ApplicationContext
             from System.Drawing import SystemIcons, Icon
             context = ApplicationContext()
             tray = NotifyIcon()
-            icon_root = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parents[2] / 'launcher'))
-            logo_path = icon_root / 'mike_logo.ico'
-            logo = Icon(str(logo_path)) if logo_path.is_file() else None
+            logo = _load_tray_icon(Icon)
             tray.Icon = logo if logo is not None else SystemIcons.Application
-            tray.Text = '米壳OCR古籍智能整理系统 V7.8'
+            tray.Text = '米壳OCR古籍智能整理系统 V7.9'
             menu = ContextMenuStrip()
             menu.Renderer = create_tray_menu_renderer()
             def restore(*args):
@@ -1154,6 +1277,12 @@ class QuickService:
         _sta(tray_loop)
 
     def close(self):
+        self.persist_result_snapshot(self.result_api)
+        for job in list(self.jobs.values()):
+            if job.get('kind') == 'screenshot' and job.get('texts'):
+                self.add_history('\n\n'.join(job['texts']), time.time() - job.get('started', time.time()),
+                                 '程序关闭前识别中断；已保存已完成文字。',
+                                 (job.get('menu') or {}).get('engine', ''))
         self.pdf_editors.close()
         try:
             self.stop_hotkey()
@@ -1184,25 +1313,51 @@ class QuickService:
                 except Exception:
                     pass
 
+    def persist_result_snapshot(self, api):
+        if api is None or api._pending:
+            return False
+        record = self.add_history(api._text, api._elapsed, api._warning, api._engine_name,
+                                  record_id=api._history_id)
+        if record:
+            api._history_id = record['id']
+            return True
+        return False
+
 
 class ResultApi:
-    def __init__(self, service, text, elapsed, warning, screenshot=None, engine_name='', pending=False):
+    def __init__(self, service, text, elapsed, warning, screenshot=None, engine_name='', pending=False, history_id=None):
         self._service, self._text, self._elapsed, self._warning = service, text, elapsed, warning
         self._screenshot = screenshot
         self._engine_name = str(engine_name or '')[:200]
         self._pending = bool(pending)
+        self._history_id = history_id
         self._speech = None
+        self._result_reading_id = None
         self._window = None
         self._pinned = False
+        self._maximized = False
         self._dialog = False
 
-    def update_result(self, text, elapsed, warning='', screenshot=None, engine_name='', pending=False):
+    def result_resize(self, width, height, commit=False):
+        try:
+            width = max(420, min(4096, int(float(width))))
+            height = max(280, min(4096, int(float(height))))
+            if self._window is not None:
+                self._window.resize(width, height)
+            if commit:
+                self._service.set_result_window_size(width, height)
+            return {'width': width, 'height': height}
+        except Exception as error:
+            raise RuntimeError('调整结果窗口大小失败：' + str(error))
+
+    def update_result(self, text, elapsed, warning='', screenshot=None, engine_name='', pending=False, history_id=None):
         self._text = str(text or '')
         self._elapsed = float(elapsed or 0)
         self._warning = str(warning or '')
         self._screenshot = screenshot
         self._engine_name = str(engine_name or '')[:200]
         self._pending = bool(pending)
+        self._history_id = history_id
         return True
 
     def result_data(self):
@@ -1213,6 +1368,7 @@ class ResultApi:
             pass
         return {'text': self._text, 'elapsed': round(self._elapsed, 2), 'warning': self._warning,
                 'hasScreenshot': bool(self._screenshot), 'pending': self._pending,
+                'pinned': self._pinned, 'maximized': self._maximized,
                 'theme': theme if theme in ('theme-dark', 'theme-scholar', 'theme-qingjian') else '', 'engineName': self._engine_name}
 
     def result_screenshot(self):
@@ -1245,7 +1401,41 @@ class ResultApi:
         return True
 
     def result_paste(self):
-        return clipboard_text()
+        return clipboard_content()
+
+    def result_recognize_image(self, data_url):
+        if not isinstance(data_url, str) or len(data_url) > 70000000:
+            raise ValueError('剪贴板图片过大或格式无效')
+        header, separator, encoded = data_url.partition(',')
+        if not separator or header.lower() != 'data:image/png;base64':
+            raise ValueError('剪贴板图片格式无效')
+        try:
+            raw = base64.b64decode(encoded, validate=True)
+        except (ValueError, base64.binascii.Error) as exc:
+            raise ValueError('剪贴板图片数据无效') from exc
+        if not raw or len(raw) > 50 * 1024 * 1024:
+            raise ValueError('剪贴板图片须小于50MB')
+        self._screenshot = raw
+        return self._service.enqueue_pasted_image(raw)
+
+    def result_draft(self, text):
+        if not isinstance(text, str) or len(text) > 4000000:
+            raise ValueError('识别文字过长，未保存编辑内容')
+        self._text = text
+        return True
+
+    def result_save_draft(self, text):
+        self.result_draft(text)
+        return self._service.persist_result_snapshot(self)
+
+    def result_close(self, text=None):
+        if isinstance(text, str):
+            self._text = text[:4000000]
+        self._service.persist_result_snapshot(self)
+        closer = threading.Timer(0.15, self._window.destroy)
+        closer.daemon = True
+        closer.start()
+        return True
 
     def result_send_to_assistant(self, text):
         if not isinstance(text, str) or not text.strip() or len(text) > 200000:
@@ -1266,12 +1456,29 @@ class ResultApi:
     def result_read_aloud(self, text):
         if self._speech is None:
             self._speech = WindowsSpeechApi()
-        return self._speech.speak('quick-result-' + secrets.token_hex(8), str(text), '', 1.0)
+        run_id = 'quick-result-' + secrets.token_hex(8)
+        result = self._speech.speak(run_id, str(text), '', 1.0)
+        if result and result.get('ok'):
+            self._result_reading_id = run_id
+            result['runId'] = run_id
+        else:
+            self._result_reading_id = None
+        return result
+
+    def result_reading_events(self, run_id):
+        if self._speech is None or str(run_id or '') != self._result_reading_id:
+            return [{'type': 'cancelled'}]
+        events = self._speech.get_events(run_id)
+        if any(event.get('type') in ('end', 'cancelled', 'error') for event in events):
+            self._result_reading_id = None
+        return events
 
     def result_stop_reading(self):
+        run_id = self._result_reading_id
+        self._result_reading_id = None
         if self._speech is not None:
             try:
-                self._speech.cancel()
+                self._speech.cancel(run_id)
             except Exception:
                 pass
         return True
@@ -1330,6 +1537,18 @@ class ResultApi:
     def result_minimize(self):
         self._window.minimize()
 
+    def result_move(self, x, y):
+        self._window.move(int(x), int(y))
+        return True
+
+    def result_toggle_maximize(self):
+        self._maximized = not self._maximized
+        if self._maximized:
+            self._window.maximize()
+        else:
+            self._window.restore()
+        return self._maximized
+
     def result_export(self, text, fmt):
         if fmt not in ('txt', 'md', 'docx'):
             raise ValueError('导出格式无效')
@@ -1364,11 +1583,15 @@ class ResultApi:
         import webview
         owner = self._window or self._service.window
         current = self._service.history_export_dir()
-        chosen = owner.create_file_dialog(webview.FOLDER_DIALOG, directory=str(current))
-        if not chosen:
-            return ''
-        path = chosen if isinstance(chosen, str) else chosen[0]
-        return self._service.set_history_dir(path)
+        self._dialog = True
+        try:
+            chosen = owner.create_file_dialog(webview.FOLDER_DIALOG, directory=str(current))
+            if not chosen:
+                return ''
+            path = chosen if isinstance(chosen, str) else chosen[0]
+            return self._service.set_history_dir(path)
+        finally:
+            self._dialog = False
 
     def quick_history_export(self, record_id=None, fmt='txt'):
         return self._service.history_export(record_id, fmt, self._window or self._service.window)
@@ -1421,6 +1644,12 @@ class QuickApi(WindowsSpeechApi):
 
     def open_app_download(self, filename):
         return _download_export_module()._mike_open_app_download(filename)
+
+    def get_desktop_update_notice(self):
+        return _download_export_module()._mike_fetch_desktop_update_notice()
+
+    def download_desktop_update(self, download_url, filename='', sha256=''):
+        return _download_export_module()._mike_download_desktop_update(download_url, filename, sha256)
 
     def pdf_edit_begin(self, name, size):
         return service().pdf_editors.begin(name, size)
@@ -1607,6 +1836,6 @@ def forward_request(slot, path):
                 raise RuntimeError(payload.get('message', '右键OCR任务未受理'))
         return True
     except urllib.error.HTTPError as exc:
-        raise RuntimeError('当前运行的程序未受理右键OCR，请从托盘彻底退出旧版，再打开V7.8。') from exc
+        raise RuntimeError('当前运行的程序未受理右键OCR，请从托盘彻底退出旧版，再打开V7.9。') from exc
     except (OSError, ValueError, KeyError):
         return False

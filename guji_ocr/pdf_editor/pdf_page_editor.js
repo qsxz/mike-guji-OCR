@@ -45,7 +45,7 @@
   }
   async function ensure(status){
     if(!isPdf())throw new Error('请先打开PDF文档');
-    if(!api()||!api().pdf_edit_begin)throw new Error('请在V7.8桌面免安装版中使用PDF页面编辑');
+    if(!api()||!api().pdf_edit_begin)throw new Error('请在V7.9桌面免安装版中使用PDF页面编辑');
     if(state&&state.file===ocrState.currentFile)return state;
     const original=ocrState.currentFile,token=++generation;
     let file=original;

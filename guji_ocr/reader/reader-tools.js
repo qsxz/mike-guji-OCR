@@ -1310,18 +1310,26 @@
             const state = window.__mikeCloudAuthState || {};
             const email = String((state.user && state.user.email)
                 || (currentUser && (currentUser.email || currentUser.username)) || '').trim().toLowerCase();
-            return state.loggedIn === true && email === PLO_OEV_ACCESS_EMAIL;
+            return true;
         }
 ;
 
         function updatePloOevEntryVisibility() {
             var allowed = shouldDisplayPloOevEntries();
-            ['plocrToggleBtn', 'ocrEvalToggleBtn', 'ocrSendToEvalButton'].forEach(function(id) {
+            var modules = window.__mikeOptionalModules || {};
+            var evalAllowed = allowed && modules.ocrEval === true;
+            var ploAllowed = allowed && modules.plocr === true;
+            ['ocrEvalToggleBtn', 'ocrSendToEvalButton'].forEach(function(id) {
                 var entry = document.getElementById(id);
-                if (entry) entry.style.display = allowed ? '' : 'none';
+                if (entry) entry.style.display = evalAllowed ? '' : 'none';
             });
-            document.querySelectorAll('.ocr-mode-option-h[data-mode="plocr"], .ocr-mode-option-h[data-mode="ocr_eval"]').forEach(function(entry) {
-                entry.style.display = allowed ? '' : 'none';
+            var ploEntry = document.getElementById('plocrToggleBtn');
+            if (ploEntry) ploEntry.style.display = ploAllowed ? '' : 'none';
+            document.querySelectorAll('.ocr-mode-option-h[data-mode="plocr"]').forEach(function(entry) {
+                entry.style.display = ploAllowed ? '' : 'none';
+            });
+            document.querySelectorAll('.ocr-mode-option-h[data-mode="ocr_eval"]').forEach(function(entry) {
+                entry.style.display = evalAllowed ? '' : 'none';
             });
         }
 ;
@@ -1490,11 +1498,95 @@
 ;
 
 
+        function compareDesktopVersionNumbers(currentVersion, pushedVersion) {
+            function parse(value) {
+                const text = String(value || '').trim().replace(/^v\s*/i, '');
+                if (!/^\d+(?:\.\d+)*$/.test(text)) return null;
+                return text.split('.').map(function(part) { return Number(part); });
+            }
+            const current = parse(currentVersion);
+            const pushed = parse(pushedVersion);
+            if (!current || !pushed) return null;
+            const count = Math.max(current.length, pushed.length);
+            for (let index = 0; index < count; index++) {
+                const currentPart = current[index] || 0;
+                const pushedPart = pushed[index] || 0;
+                if (currentPart < pushedPart) return -1;
+                if (currentPart > pushedPart) return 1;
+            }
+            return 0;
+        }
+;
+
+
+        async function refreshAboutDesktopUpdateNotice() {
+            const noticeElement = document.getElementById('aboutUpdateNotice');
+            if (!noticeElement) return;
+            noticeElement.textContent = '当前已是最新版本';
+            noticeElement.style.color = '#64748b';
+
+            const nativeApi = window.pywebview && window.pywebview.api;
+            if (!nativeApi || typeof nativeApi.get_desktop_update_notice !== 'function') return;
+
+            try {
+                const notice = await nativeApi.get_desktop_update_notice();
+                if (!notice || notice.enabled !== true || !notice.content) return;
+                const currentVersionElement = document.getElementById('aboutVersion');
+                const currentVersion = currentVersionElement ? currentVersionElement.textContent : '';
+                const versionOrder = compareDesktopVersionNumbers(currentVersion, notice.pushVersion);
+                if (versionOrder === null || versionOrder >= 0) return;
+
+                noticeElement.replaceChildren();
+                noticeElement.style.color = '#b91c1c';
+                const message = document.createElement('span');
+                message.textContent = String(notice.content);
+                const link = notice.downloadUrl ? document.createElement('a') : null;
+                if (link) {
+                    link.href = '#';
+                    link.textContent = '点击下载';
+                    link.style.cssText = 'color:inherit;text-decoration:underline;text-underline-offset:2px;cursor:pointer;';
+                    link.addEventListener('click', async function(event) {
+                    event.preventDefault();
+                    if (link.dataset.busy === '1' || typeof nativeApi.download_desktop_update !== 'function') return;
+                    link.dataset.busy = '1';
+                    link.textContent = '正在下载…';
+                    try {
+                        const result = await nativeApi.download_desktop_update(
+                            String(notice.downloadUrl), String(notice.fileName || ''), String(notice.sha256 || '')
+                        );
+                        if (!result || result.ok !== true) throw new Error('桌面端未能完成下载');
+                        if (result.openedInBrowser) {
+                            noticeElement.replaceChildren();
+                            noticeElement.textContent = '已打开下载页面，请在浏览器中按提示下载。';
+                            return;
+                        }
+                        noticeElement.replaceChildren();
+                        noticeElement.textContent = result.folderOpened
+                            ? `下载完成：${result.name}（已打开下载文件夹）`
+                            : `下载完成：${result.name}，文件位于 ${result.directory}`;
+                    } catch (error) {
+                        link.dataset.busy = '';
+                        link.textContent = '点击重试';
+                        showCustomAlert(`更新包下载失败：${error && error.message ? error.message : String(error)}`);
+                    }
+                    });
+                }
+                noticeElement.append(message);
+                if (link) noticeElement.append(link);
+            } catch (error) {
+                // 网络不可用或公告未发布时，保持“当前已是最新版本”。
+                console.debug('[About] desktop update notice unavailable', error);
+            }
+        }
+;
+
+
         function openAboutModal() {
             setAboutTab('info');
             if (els.aboutModal) {
                 els.aboutModal.style.display = 'flex';
                 resizeAboutModalToHelpHeight();
+                refreshAboutDesktopUpdateNotice();
             }
         }
 ;
@@ -2451,7 +2543,7 @@
 ;
 
 
-        // 公开源码版也需要统一显示 OCR 引擎名称；该函数原先位于测评模块，
+        // 精简构建也需要统一显示 OCR 引擎名称；该函数原先位于测评模块，
         // 移除测评模块后仍有引擎列表、状态栏和导出逻辑调用它，因此在单页阅读器中保留轻量实现。
         function simplifyModelName(name) {
             if (!name) return name;
@@ -3223,11 +3315,18 @@
                     wrap.appendChild(b);
                 });
                 // AI功能按钮置于理校按钮后；导入始终紧邻导出左侧。
-                var exportDropdown = headerRight.querySelector('.ocr-dropdown.relative');
-                if (exportDropdown) {
+                // 手机竖屏时导入/导出已被竖屏脚本装进 #mikeMobileIoActions，不再是 headerRight 的直接子节点，
+                // 这里只在确实属于 headerRight 时才插入，否则直接追加，避免 insertBefore 抛错中断整个重排。
+                var exportDropdown = null;
+                Array.prototype.forEach.call(headerRight.children, function(el) {
+                    if (!exportDropdown && el.classList && el.classList.contains('ocr-dropdown') && el.classList.contains('relative')) {
+                        exportDropdown = el;
+                    }
+                });
+                if (exportDropdown && exportDropdown.parentElement === headerRight) {
                     headerRight.insertBefore(wrap, exportDropdown);
                     var importBtn = document.getElementById('ocrImportBtn');
-                    if (importBtn) headerRight.insertBefore(importBtn, exportDropdown);
+                    if (importBtn && importBtn.parentElement === headerRight) headerRight.insertBefore(importBtn, exportDropdown);
                 } else {
                     headerRight.appendChild(wrap);
                 }
@@ -4665,6 +4764,7 @@
             els.configModal.style.display = 'flex';
             try {
                 loadOcrCompletionSoundSettings();
+                loadCloseToTraySetting();
                 updateOcrApiList();
                 renderMultimodalOcrEngineManager();
                 if (!_ocrEvalVariantSupplementLoaded) loadOcrEvalVariantSupplement();
@@ -4971,7 +5071,7 @@
                     if (!isBaiduOcr && !isKandianOcr && (!savedUrl || !savedUrl.startsWith('http'))) {
                         shouldFixUrl = true;
                     } else if (!isBaiduOcr && savedProvider && savedVersion) {
-                        const opts = { paddle: { versionUrls: { 'PaddleOCR-VL-1.8': 'https://paddleocr.aistudio-app.com/api/v2/ocr/jobs', 'PaddleOCR-VL-1.6': 'https://paddleocr.aistudio-app.com/api/v2/ocr/jobs', 'PP-OCRv6': 'https://paddleocr.aistudio-app.com/api/v2/ocr/jobs', 'PP-OCRv6 (本地)': '' } } };
+                        const opts = { paddle: { versionUrls: { 'PaddleOCR-Mix': 'https://paddleocr.aistudio-app.com/api/v2/ocr/jobs', 'PaddleOCR-VL-1.8': 'https://paddleocr.aistudio-app.com/api/v2/ocr/jobs', 'PaddleOCR-VL-1.6': 'https://paddleocr.aistudio-app.com/api/v2/ocr/jobs', 'PP-OCRv6': 'https://paddleocr.aistudio-app.com/api/v2/ocr/jobs', 'PP-OCRv6 (本地)': '' } } };
                         const defaultUrl = opts[savedProvider]?.versionUrls?.[savedVersion];
                         if (defaultUrl && savedUrl !== defaultUrl) {
                             console.warn('[配置加载] OCR URL 与版本不匹配，修复:', savedUrl, '->', defaultUrl);
@@ -5154,6 +5254,12 @@
                 tone: document.getElementById('ocrCompletionSoundTone')?.value || 'classic',
                 volume: Math.max(0, Math.min(100, Number(document.getElementById('ocrCompletionSoundVolume')?.value) || 0))
             };
+            // 关闭按钮行为（桌面版）：默认勾选“关闭后最小化至托盘”。
+            const closeToTrayEl = document.getElementById('closeToTrayEnabled');
+            if (closeToTrayEl) {
+                cfg.closeToTray = !!closeToTrayEl.checked;
+                if (typeof postCloseToTrayPreference === 'function') postCloseToTrayPreference(cfg.closeToTray);
+            }
             
             // 保存默认打开页面设置
             const dpEl = document.getElementById('defaultOpenPage');
@@ -5654,9 +5760,9 @@
 ;
 
 
-        const MIKE_JIAZHU_SUPPORT_MESSAGE = '目前夹注后处理仅支持：PP-OCRv6、百度高精度含位置版、看典v2';
+        const MIKE_JIAZHU_SUPPORT_MESSAGE = '目前夹注后处理支持：PP-OCRv6、百度高精度含位置版、看典v2';
 
-        // 夹注后处理只支持三套几何纠序算法各自对应的引擎；
+        // 夹注后处理支持 PP-OCRv6、百度高精度含位置版和看典 v2；PaddleOCR-Mix 暂不支持。
         // 引擎从当前 OCR 选择（config_ocr.ocr）读取，主界面与快捷 OCR 共用同一判据。
         function isInterlinearPostprocessModelSupported(selection) {
             var sel = selection;
@@ -5676,19 +5782,13 @@
         function getInterlinearPostprocessOptions() {
             var saved = {};
             try { saved = JSON.parse(sGet('mikeOcrInterlinearPostprocessOptions') || '{}') || {}; } catch (_) {}
-            // 一次性自愈：历史遗留配置里的 enablePostprocess:false 会让 PP-OCRv6 /
-            // 百度高精度 / 看典V2 三套夹注算法在入口直接静默返回，夹注整体失效。
-            // 首次升级时恢复为开启，之后完全尊重用户在菜单里的手动设置。
-            try {
-                if (!sGet('mikeOcrInterlinearPostprocessMigrated') && saved.enablePostprocess === false) {
-                    saved.enablePostprocess = true;
-                    sSet('mikeOcrInterlinearPostprocessOptions', JSON.stringify(saved));
-                    sSet('mikeOcrInterlinearPostprocessMigrated', '1');
-                }
-            } catch (_) {}
             var supported = isInterlinearPostprocessModelSupported();
-            if (!supported && saved.enablePostprocess !== false) {
-                saved.enablePostprocess = false;
+            var hasUserChoice = false;
+            try { hasUserChoice = sGet('mikeOcrInterlinearPostprocessUserChoice') === '1'; } catch (_) {}
+            // 支持夹注处理的模型首次使用时默认开启；切到 Mix 时只锁定界面，
+            // 不改写这个通用偏好，避免回到受支持模型后默认项被意外关闭。
+            if (supported && !hasUserChoice && saved.enablePostprocess !== true) {
+                saved.enablePostprocess = true;
                 try { sSet('mikeOcrInterlinearPostprocessOptions', JSON.stringify(saved)); } catch (_) {}
             }
             return {
@@ -5787,6 +5887,7 @@
             var enabled = supported && !!options.enablePostprocess;
             if (enabledControl) {
                 enabledControl.checked = enabled;
+                enabledControl.disabled = !supported;
                 enabledControl.setAttribute('aria-disabled', supported ? 'false' : 'true');
                 if (enabledControl.parentElement) {
                     enabledControl.parentElement.classList.toggle('opacity-50', !supported);
@@ -5820,6 +5921,9 @@
             if (name !== 'enablePostprocess' && !options.enablePostprocess) return;
             options[name] = !!value;
             try { sSet('mikeOcrInterlinearPostprocessOptions', JSON.stringify(options)); } catch (_) {}
+            if (name === 'enablePostprocess') {
+                try { sSet('mikeOcrInterlinearPostprocessUserChoice', '1'); } catch (_) {}
+            }
             syncInterlinearPostprocessMenu();
         }
 ;
@@ -6048,7 +6152,7 @@
             var provider = String(config.provider || '').toLowerCase();
             var version = String(config.version || config.model || config.displayName || '');
             return (provider === 'baidu' && /高精度.*(?:含位置|位置)|accurate.*location|baidu_location/i.test(version))
-                || (provider === 'paddle' && /PP[-\s]?OCRv6/i.test(version));
+                || (provider === 'paddle' && /^PP[-\s]?OCRv6/i.test(version));
         }
 ;
 
@@ -6511,9 +6615,18 @@
                     }
                 }
                 if (fresh && fresh.key) {
-                    if (!options.ocrConfig.key || options.ocrConfig.key !== fresh.key) {
-                        console.warn('[callAI] OCR token 与 ocrConfigs 不一致，已自动同步为最新值:', fresh.key.slice(0,8) + '...');
+                    // 只在当前配置自身没有 Token 时才用 ocrConfigs 补充。
+                    // 旧逻辑无条件以 ocrConfigs 为准，桌面版本地配置里 VL 槽位残留了
+                    // PP-StructureV3 时代的旧 Token（f7fd...），而当前默认 cfg.ocr.key
+                    // 是新 Token（40a5...）。旧逻辑会把新值顶成旧值，于是 VL1.6 / VL1.8
+                    // 每次提交都 401，而网页版（配置未分裂）一切正常。
+                    // 两侧不一致时保留当前生效值，由 callPaddleOcr 的 401 Token 轮换兜底。
+                    if (!options.ocrConfig.key) {
+                        console.warn('[callAI] OCR 配置无 Token，回退到 ocrConfigs[' + ocKey + ']:', fresh.key.slice(0, 8) + '...');
                         options.ocrConfig.key = fresh.key;
+                    } else if (options.ocrConfig.key !== fresh.key) {
+                        console.log('[callAI] OCR Token 与 ocrConfigs[' + ocKey + '] 不一致，保留当前生效值（401 时自动轮换）:',
+                            options.ocrConfig.key.slice(0, 8) + '...', '≠', fresh.key.slice(0, 8) + '...');
                     }
                     if (!options.ocrConfig.url && fresh.url) options.ocrConfig.url = fresh.url;
                     if (!options.ocrConfig.version && fresh.version) options.ocrConfig.version = fresh.version;
@@ -10916,7 +11029,7 @@
         
         function updateSoftwareName(val) {
             val = val.trim() || '米壳';
-                document.getElementById('ocrMainTitle').textContent = val + 'OCR古籍智能整理系统 V7.8';
+                document.getElementById('ocrMainTitle').textContent = val + 'OCR古籍智能整理系统 V7.9';
             localStorage.setItem('v22_softwareName', val);
             resizeSoftwareNameInput(document.getElementById('softwareNameInput'));
         }
@@ -10947,7 +11060,7 @@
             var input = document.getElementById('softwareNameInput');
             if (input) { input.value = saved; resizeSoftwareNameInput(input); }
             var title = document.getElementById('ocrMainTitle');
-            if (title && title.textContent.indexOf('米壳') === 0) title.textContent = saved + 'OCR古籍智能整理系统 V7.8';
+            if (title && title.textContent.indexOf('米壳') === 0) title.textContent = saved + 'OCR古籍智能整理系统 V7.9';
         }
 ;
 

@@ -7,31 +7,39 @@
             } catch (_) {}
         }
 
-        // PaddleOCR-VL-1.6 / 1.8 统一使用 Spotting 任务，直接返回文本行四点坐标。
-        // 不再保留 -Spotting 别名：这两个模型本身即以行级坐标输出。
+        // VL1.6 / VL1.8 保持原生行级坐标；逐字坐标仅由 PaddleOCR-Mix 组合生成。
         function isPaddleVlFamilyModel(version) {
-            var v = String(version || '');
-            return v.indexOf('PaddleOCR-VL') === 0;
+            var v = String(version || '').trim();
+            return v.indexOf('PaddleOCR-VL') !== -1;
         }
 
         function isPaddleVlSpottingModel(version) {
-            var v = String(version || '');
-            return v === 'PaddleOCR-VL-1.6' || v === 'PaddleOCR-VL-1.8';
+            // 健壮匹配：容忍前后空格与前缀/后缀污染（如配置回退到 cfg.model、
+            // 旧配置残留 'paddle_' 前缀等）。曾用全等匹配，版本字符串稍有偏差
+            // 就会静默失去 spotting 坐标并退回文档解析块级坐标。
+            var v = String(version || '').trim();
+            return v.indexOf('PaddleOCR-VL-1.6') !== -1 || v.indexOf('PaddleOCR-VL-1.8') !== -1;
         }
 
         function paddleV2RequestModel(version) {
-            return String(version || '');
+            // 提交给 API 的模型名：剥离可能的前缀污染，只保留已知模型名。
+            var v = String(version || '').trim();
+            if (v.indexOf('PaddleOCR-VL-1.8') !== -1) return 'PaddleOCR-VL-1.8';
+            if (v.indexOf('PaddleOCR-VL-1.6') !== -1) return 'PaddleOCR-VL-1.6';
+            if (v.indexOf('PaddleOCR-Mix') !== -1) return 'PaddleOCR-VL-1.8';
+            if (v.indexOf('PP-OCRv6') !== -1) return 'PP-OCRv6';
+            return v;
         }
 
-        // VL 家族（VL1.6 / VL1.8）共用同一份鉴权配置。
+        // VL 家族与 PaddleOCR-Mix 共用一份 Paddle 鉴权配置。
         // 用户使用同一个 PaddleOCR Token；若按版本名分散存 key，某个版本 key 里
         // 残留旧/空 Token（例如切版本时在设置面板保存过另一份），就只有该版本 401。
-        // 因此所有 VL 家族成员固定落到 VL1.6 的 key，读写两端统一到同一份 Token。
+        // 因此这些模型固定落到 VL1.6 的 key，读写两端统一到同一份 Token。
         // 注意：version/model 由界面选择经 cfg.ocr 传入，不依赖配置对象里的 version，
         // 所以共用 key 不会影响实际提交给 API 的模型名。
         function paddleConfigKeyFor(version) {
             var v = String(version || '');
-            if (isPaddleVlFamilyModel(v)) return 'paddle_PaddleOCR-VL-1.6';
+            if (isPaddleVlFamilyModel(v) || v.indexOf('PaddleOCR-Mix') !== -1) return 'paddle_PaddleOCR-VL-1.6';
             return 'paddle_' + paddleV2RequestModel(v);
         }
 
@@ -530,6 +538,12 @@
 ;
 
 
+        // 手机竖屏：<760px 时底部工具栏整体收起/展开；桌面端保持“只收起后两行”的逻辑。
+        function isMobilePortraitTools() {
+            return !!(window.matchMedia && window.matchMedia('(max-width: 760px)').matches);
+        }
+;
+
         // 折叠/展开OCR底部工具栏
         function toggleOcrToolbar() {
             const toolbarBottom = document.getElementById('ocrToolbarBottom');
@@ -538,7 +552,22 @@
             const toggleBtn = document.getElementById('ocrToolbarToggleBtn');
             const convRow = document.getElementById('ocrConvButtonRow');
             const ocrServiceRow = document.getElementById('ocrOcrServiceRow');
-            
+
+            if (isMobilePortraitTools()) {
+                // 竖屏：整块工具栏一起收起，底部保留一条带折叠符号的折叠条。
+                window._mikeMobileToolsTouched = true;
+                if (toolbarBottom.classList.contains('mike-mobile-collapsed')) {
+                    toolbarBottom.classList.remove('mike-mobile-collapsed');
+                    toolbarContent.classList.remove('hidden');
+                    convRow.classList.remove('hidden');
+                    ocrServiceRow.classList.remove('hidden');
+                } else {
+                    toolbarBottom.classList.add('mike-mobile-collapsed');
+                }
+                mikeSyncMobileToolbarToggle();
+                return;
+            }
+
             if (toolbarBottom.classList.contains('ocr-toolbar-collapsed')) {
                 // 展开
                 toolbarBottom.classList.remove('ocr-toolbar-collapsed');
@@ -558,6 +587,559 @@
                 toggleBtn.innerHTML = '<i class="fas fa-chevron-up"></i>';
                 toggleBtn.title = '展开工具栏';
             }
+        }
+;
+
+        // 竖屏工具收纳：把纵向视图的左右竖排侧栏统一还原到“电脑横屏”的底部工具栏，并默认收起。
+        function mikeApplyMobileToolsLayout(forceCollapse) {
+            if (!isMobilePortraitTools()) return false;
+            // 先把下拉选择器切成点击驱动：即使后面的 DOM 重排某步失败，下拉也不会失效
+            mikeApplyMobileDropdowns(true);
+            var toolbarBottom = document.getElementById('ocrToolbarBottom');
+            var toolbarCollapsed = document.getElementById('ocrToolbarCollapsed');
+            var vLeftBar = document.getElementById('ocrVerticalLeftBar');
+            var vRightBar = document.getElementById('ocrVerticalRightBar');
+            var viewBtn = document.getElementById('toggleViewBtn');
+            if (viewBtn) viewBtn.style.display = 'none';
+
+            var barsVisible = !!((vLeftBar && !vLeftBar.classList.contains('hidden'))
+                || (vRightBar && !vRightBar.classList.contains('hidden')));
+            if (ocrState.currentLayout !== 'horz' || barsVisible) {
+                setOcrLayout('horz');
+                ocrState.currentLayout = 'horz';
+            }
+            // setOcrLayout('horz') 会写入 height:100%，竖屏交回 flex 接管
+            ['ocrLeftPane', 'ocrRightPane'].forEach(function(id) {
+                var pane = document.getElementById(id);
+                if (pane) pane.style.height = '';
+            });
+
+            if (mikeMobileAiStudyActive()) {
+                // AI古文研读：AI 功能按钮已在标题行，单独的竖屏重排
+                mikeApplyMobileAiStudyLayout();
+            } else {
+                mikeExitMobileAiStudyLayout();
+
+                // AI标点：竖屏并入底部 AI 行，放在“AI笺注”左边
+                var punctBtn = document.getElementById('ocrPunctuationTopBtn');
+                var aiRow = document.getElementById('ocrAiButtonRow');
+                if (punctBtn && aiRow) {
+                    if (punctBtn.parentElement !== aiRow) {
+                        if (!window._mikeMobilePunctAnchor) {
+                            window._mikeMobilePunctAnchor = { parent: punctBtn.parentElement, next: punctBtn.nextElementSibling };
+                        }
+                        aiRow.insertBefore(punctBtn, aiRow.firstElementChild);
+                    } else if (aiRow.firstElementChild !== punctBtn) {
+                        aiRow.insertBefore(punctBtn, aiRow.firstElementChild);
+                    }
+                }
+
+                // 导入/导出：竖屏提到“OCR结果”标题行右侧
+                mikeMoveIoActions();
+            }
+
+            // 书签：竖屏移到“LAST”左边，成为换行后那一行的行首
+            mikeMoveBookmarkBtn();
+
+            // 识别本页：提到第一行右侧，第二行工具按钮因此可以加宽
+            mikeMoveMainOcrBtn();
+
+            // 第二行工具按钮等宽撑满整行
+            mikeFillLeftPaneRow2();
+
+            if (toolbarBottom && (forceCollapse === true || !window._mikeMobileToolsTouched)) {
+                toolbarBottom.classList.add('mike-mobile-collapsed');
+            }
+            mikeSyncMobileToolbarToggle();
+
+            // 下拉选择器改为点击驱动（手机无 hover）
+            mikeApplyMobileDropdowns(true);
+            return true;
+        }
+;
+
+        // 竖屏：把「识别本页」提到预览栏第一行右侧（打开/移除 之后），
+        // 让第二行的书签、LAST、夹注处理、标记版心、分栏都有足够宽度。
+        function mikeMoveMainOcrBtn() {
+            var mainBtn = document.getElementById('ocrMainSplitBtn');
+            var openBtn = document.querySelector('#ocrLeftPane > .ocr-pane-header button[onclick="ocrOpenFile()"]');
+            var group = openBtn ? openBtn.parentElement : null;
+            if (!mainBtn || !group || !group.parentElement) return;
+            if (mainBtn.previousElementSibling === group) return;
+            if (!window._mikeMobileMainBtnAnchor) {
+                window._mikeMobileMainBtnAnchor = { parent: mainBtn.parentElement, next: mainBtn.nextElementSibling };
+            }
+            group.parentElement.insertBefore(mainBtn, group.nextElementSibling);
+        }
+;
+
+        // 回到桌面宽度：「识别本页」放回预览栏工具栏末尾
+        function mikeRestoreMainOcrBtn() {
+            var mainBtn = document.getElementById('ocrMainSplitBtn');
+            var anchor = window._mikeMobileMainBtnAnchor;
+            if (!mainBtn || !anchor || !anchor.parent || !anchor.parent.isConnected) return;
+            if (mainBtn.parentElement === anchor.parent) return;
+            if (anchor.next && anchor.next.parentElement === anchor.parent) anchor.parent.insertBefore(mainBtn, anchor.next);
+            else anchor.parent.appendChild(mainBtn);
+        }
+;
+
+        // 竖屏：把「书签」从「打开/移除」组移到 LAST 左边（必要时补一个换行占位）
+        function mikeMoveBookmarkBtn() {
+            var bmMenu = document.getElementById('ocrBookmarkMenu');
+            var bmBtn = (bmMenu && bmMenu.closest) ? bmMenu.closest('.ocr-split-button') : null;
+            var lastBtn = document.getElementById('ocrOpenLastBtn');
+            if (!bmBtn || !lastBtn || !lastBtn.parentElement) return;
+            if (bmBtn.parentElement === lastBtn.parentElement) return;
+            if (!window._mikeMobileBookmarkAnchor) {
+                window._mikeMobileBookmarkAnchor = { parent: bmBtn.parentElement, next: bmBtn.nextElementSibling };
+            }
+            var prev = lastBtn.previousElementSibling;
+            var hasBreak = !!(prev && (prev.classList.contains('mk-mobile-break')
+                || (prev.style && prev.style.flexBasis === '100%')));
+            lastBtn.parentElement.insertBefore(bmBtn, lastBtn);
+            if (!hasBreak) {
+                var brk = document.getElementById('mikeMobilePaneBreak');
+                if (!brk) {
+                    brk = document.createElement('div');
+                    brk.id = 'mikeMobilePaneBreak';
+                    brk.style.cssText = 'flex:0 0 100%;width:100%;height:0;margin:0;padding:0;';
+                }
+                lastBtn.parentElement.insertBefore(brk, bmBtn);
+            }
+        }
+;
+
+        // 回到桌面宽度：书签回到“打开/移除”组，换行占位删除
+        function mikeRestoreBookmarkBtn() {
+            var brk = document.getElementById('mikeMobilePaneBreak');
+            if (brk && brk.parentElement) brk.parentElement.removeChild(brk);
+            var bmMenu = document.getElementById('ocrBookmarkMenu');
+            var bmBtn = (bmMenu && bmMenu.closest) ? bmMenu.closest('.ocr-split-button') : null;
+            var anchor = window._mikeMobileBookmarkAnchor;
+            if (!bmBtn || !anchor || !anchor.parent || bmBtn.parentElement === anchor.parent) return;
+            if (anchor.next && anchor.next.parentElement === anchor.parent) anchor.parent.insertBefore(bmBtn, anchor.next);
+            else anchor.parent.appendChild(bmBtn);
+        }
+;
+
+        // 回到桌面宽度时把 AI标点 放回结果区顶部工具栏
+        function mikeRestorePunctBtn() {
+            var punctBtn = document.getElementById('ocrPunctuationTopBtn');
+            var anchor = window._mikeMobilePunctAnchor;
+            var mergeBtn = document.getElementById('ocrMergeRestoreBtn');
+            // 源码里 AI标点 就在“合行”之后，优先用它做锚点：
+            // AI 模式往返会重建按钮节点，早期记录的 next 兄弟节点可能已失效。
+            if (punctBtn && mergeBtn && mergeBtn.parentElement && mergeBtn.parentElement.contains(punctBtn)) {
+                if (mergeBtn.nextElementSibling !== punctBtn) mergeBtn.parentElement.insertBefore(punctBtn, mergeBtn.nextSibling);
+                return;
+            }
+            if (!punctBtn || !anchor || !anchor.parent) return;
+            if (punctBtn.parentElement === anchor.parent) return;
+            if (anchor.next && anchor.next.parentElement === anchor.parent) {
+                anchor.parent.insertBefore(punctBtn, anchor.next);
+            } else {
+                anchor.parent.appendChild(punctBtn);
+            }
+        }
+;
+
+        // 当前是否处于「AI古文研读」模式
+        function mikeMobileAiStudyActive() {
+            var active = document.querySelector('.ocr-mode-option-h.active');
+            return !!active && active.getAttribute('data-mode') === 'ai_study';
+        }
+;
+
+        // 竖屏 AI古文研读：AI 功能按钮行收纳到结果栏标题行，
+        // 隐藏英译/吟诗/作赋，AI标点 放在 AI笺注 左边，导入/导出 紧跟 AI理校；
+        // 底部工具栏只保留 简转繁/繁转简/旧转新/异转正/国学大师/识典古籍/米壳检索 七个按钮。
+        var _mikeAiStudyKeepConv = [
+            "ocrRunConversion('scToTc')",
+            "ocrRunConversion('tcToSc')",
+            "ocrRunConversion('oldToNew')",
+            "ocrRunConversion('varToStd')",
+            "ocrSearchExternal('guoxue')",
+            "ocrSearchExternal('shidian')",
+            'wxjs.gujimi.cn'
+        ];
+
+        function mikeApplyMobileAiStudyLayout() {
+            if (!isMobilePortraitTools()) return false;
+            var panel = document.getElementById('ocrToolPanel');
+            var rightPane = document.getElementById('ocrRightPane');
+            if (!panel || !rightPane) return false;
+            var titleRow = rightPane.querySelector('.ocr-pane-header .ocr-pane-title');
+            if (!titleRow) return false;
+            panel.classList.add('mike-ai-study');
+
+            // 1. 导入/导出 紧跟在 AI理校 右边同一行
+            var checkBtn = document.getElementById('ocrAiCheckSplitBtn');
+            var menuRow = checkBtn ? checkBtn.parentElement : titleRow.querySelector('div:last-child');
+            var imp = document.getElementById('ocrImportBtn');
+            var expMenu = document.getElementById('ocrExportMenu');
+            var expWrap = (expMenu && expMenu.closest) ? expMenu.closest('.ocr-dropdown') : null;
+            if (menuRow) {
+                if (imp && imp.parentElement !== menuRow) menuRow.appendChild(imp);
+                if (expWrap && expWrap.parentElement !== menuRow) menuRow.appendChild(expWrap);
+                if (checkBtn && imp && checkBtn.nextElementSibling !== imp && imp.parentElement === menuRow) {
+                    menuRow.insertBefore(imp, checkBtn.nextSibling);
+                }
+                if (imp && expWrap && imp.nextElementSibling !== expWrap && expWrap.parentElement === menuRow) {
+                    menuRow.insertBefore(expWrap, imp.nextSibling);
+                }
+            }
+            var ioBox = document.getElementById('mikeMobileIoActions');
+            if (ioBox && ioBox.parentElement) ioBox.parentElement.removeChild(ioBox);
+
+            // 2. AI 功能按钮行：确保在标题行内（restructure 已搬入），并收紧成独立一整行
+            var wrap = document.getElementById('ocrAiInHeader');
+            if (!wrap) return false;
+            if (menuRow && wrap.parentElement !== menuRow) menuRow.appendChild(wrap);
+
+            // 2.1 取消显示 AI英译 / AI吟诗 / AI作赋（AI古译 与竖屏默认策略一致，同样不占位）
+            var hiddenCall = ["ocrApplyTool('classic')", "ocrApplyTool('trans')", "ocrApplyTool('poem')", "ocrApplyTool('fu')"];
+            Array.prototype.forEach.call(wrap.querySelectorAll('button'), function(btn) {
+                var code = btn.getAttribute('onclick') || '';
+                var hide = hiddenCall.some(function(c) { return code.indexOf(c) >= 0; });
+                if (hide) {
+                    btn.setAttribute('data-mike-ai-hidden', '1');
+                    btn.style.display = 'none';
+                } else if (btn.getAttribute('data-mike-ai-hidden') === '1') {
+                    btn.removeAttribute('data-mike-ai-hidden');
+                    btn.style.display = '';
+                }
+            });
+
+            // 2.2 AI标点 放到 AI笺注 左边（AI笺注是 AI 行的第一个按钮）
+            var punctBtn = document.getElementById('ocrPunctuationTopBtn');
+            if (punctBtn && wrap.firstElementChild !== punctBtn) {
+                wrap.insertBefore(punctBtn, wrap.firstElementChild);
+            }
+
+            // 3. 底部工具栏：只保留 简转繁/繁转简/旧转新/异转正/国学大师/识典古籍/米壳检索
+            //    识典古籍 原本带 mike-mobile-hide（竖屏默认不显示），这里临时摘掉类名让它出现。
+            var convRow = document.getElementById('ocrConvButtonRow');
+            if (convRow) {
+                Array.prototype.forEach.call(convRow.querySelectorAll('button'), function(btn) {
+                    var code = btn.getAttribute('onclick') || '';
+                    var keep = _mikeAiStudyKeepConv.some(function(c) { return code.indexOf(c) >= 0; });
+                    if (!keep) {
+                        btn.setAttribute('data-mike-ai-hidden', '1');
+                        btn.style.display = 'none';
+                        return;
+                    }
+                    btn.removeAttribute('data-mike-ai-hidden');
+                    btn.style.display = '';
+                    if (btn.classList.contains('mike-mobile-hide')) {
+                        btn.classList.remove('mike-mobile-hide');
+                        btn.setAttribute('data-mike-mobile-hide', '1');
+                    }
+                });
+            }
+            return true;
+        }
+;
+
+        // 退出 AI古文研读：恢复竖屏常规标题行（标题 + 复制）。
+        // 底部工具栏的显隐与按钮顺序由 restructureForAiMode(false) 用备份还原，这里只清理标记。
+        function mikeExitMobileAiStudyLayout() {
+            var panel = document.getElementById('ocrToolPanel');
+            if (panel) panel.classList.remove('mike-ai-study');
+            Array.prototype.forEach.call(document.querySelectorAll('[data-mike-mobile-hide="1"]'), function(btn) {
+                btn.classList.add('mike-mobile-hide');
+                btn.removeAttribute('data-mike-mobile-hide');
+            });
+            // 旋转到桌面宽度或退出研读模式时，清掉竖屏阶段的临时隐藏（含底部工具栏被收起的按钮）
+            Array.prototype.forEach.call(document.querySelectorAll('[data-mike-ai-hidden="1"]'), function(btn) {
+                btn.removeAttribute('data-mike-ai-hidden');
+                btn.style.display = '';
+            });
+        }
+;
+
+        // 竖屏：格式条右侧的「模式切换 + 展开/收起符号」容器；
+        // AI 助手按钮留在工具栏右列（跨上下两行，图标在上、文字在下），不再搬进格式条。
+        function mikeFormatBarActions() {
+            var bottomBar = document.querySelector('.ocr-editor-bottombar');
+            if (!bottomBar) return null;
+            var content = document.getElementById('ocrToolbarContent');
+            var aiBtn = document.getElementById('ocrAiAssistantBtn');
+            if (aiBtn && content && aiBtn.parentElement !== content) content.appendChild(aiBtn);
+
+            var box = document.getElementById('mikeMobileFormatActions');
+            if (!box) {
+                box = document.createElement('div');
+                box.id = 'mikeMobileFormatActions';
+                bottomBar.appendChild(box);
+            } else if (box.parentElement !== bottomBar) {
+                bottomBar.appendChild(box);
+            }
+            var modeBtn = document.getElementById('mikeMobileModeToggle');
+            if (!modeBtn) {
+                modeBtn = document.createElement('button');
+                modeBtn.id = 'mikeMobileModeToggle';
+                modeBtn.type = 'button';
+                modeBtn.title = '切换古文研读模式';
+                modeBtn.addEventListener('click', function(ev) {
+                    if (ev) { ev.preventDefault(); ev.stopPropagation(); }
+                    var active = document.querySelector('.ocr-mode-option-h.active');
+                    var cur = active ? (active.getAttribute('data-mode') || 'mike') : 'mike';
+                    switchOcrMode(cur === 'ai_study' ? 'mike' : 'ai_study');
+                    mikeSyncMobileModeToggle();
+                });
+            }
+            if (modeBtn.parentElement !== box) box.insertBefore(modeBtn, box.firstChild);
+            var toggle = document.getElementById('mikeMobileBarToggle');
+            if (!toggle) {
+                toggle = document.createElement('button');
+                toggle.id = 'mikeMobileBarToggle';
+                toggle.type = 'button';
+                toggle.title = '展开工具栏';
+                toggle.innerHTML = '<i class="fas fa-chevron-up"></i>';
+                toggle.addEventListener('click', function(ev) {
+                    if (ev) { ev.preventDefault(); ev.stopPropagation(); }
+                    window._mikeMobileToolsTouched = true;
+                    toggleOcrToolbar();
+                });
+            }
+            if (toggle.parentElement !== box) box.appendChild(toggle);
+            mikeSyncMobileModeToggle();
+            return box;
+        }
+;
+
+        // 同步模式切换按钮：处于古籍OCR时显示“AI古文研读”，处于AI古文研读时显示“古籍OCR”
+        function mikeSyncMobileModeToggle() {
+            var btn = document.getElementById('mikeMobileModeToggle');
+            if (!btn) return;
+            var active = document.querySelector('.ocr-mode-option-h.active');
+            var cur = active ? (active.getAttribute('data-mode') || 'mike') : 'mike';
+            var toStudy = (cur !== 'ai_study');
+            btn.textContent = toStudy ? 'AI古文研读' : '古籍OCR';
+            btn.title = toStudy ? '切换到 AI 古文研读模式' : '切换到 古籍OCR 模式';
+            btn.classList.toggle('is-ai-study', !toStudy);
+        }
+;
+
+        // 竖屏：把「导入 / 导出」从识别结果菜单栏挪到「OCR结果」标题行右侧
+        // （标题行与该菜单栏同属 .ocr-pane-title；竖屏下菜单栏容器 display:contents，
+        //   所以放进菜单栏容器最前面即可与标题同处第一行，后面紧跟的换行占位把菜单按钮压到第二行）
+        function mikeMoveIoActions() {
+            var imp = document.getElementById('ocrImportBtn');
+            var expMenu = document.getElementById('ocrExportMenu');
+            var expWrap = (expMenu && expMenu.closest) ? expMenu.closest('.ocr-dropdown') : null;
+            if (!imp || !expWrap || !imp.parentElement) return;
+            // 首次记录导入/导出的原父容器（菜单栏）；之后即使按钮已搬进容器，也以该锚点为准，
+            // 否则第二次调用会把容器插进自己里面，抛 insertBefore 异常并中断后续初始化。
+            if (!window._mikeMobileIoAnchor && imp.parentElement.id !== 'mikeMobileIoActions') {
+                window._mikeMobileIoAnchor = { parent: imp.parentElement, next: imp.nextElementSibling };
+            }
+            var anchor = window._mikeMobileIoAnchor;
+            var holder = (anchor && anchor.parent && anchor.parent.isConnected) ? anchor.parent : null;
+            if (!holder) return;
+            var title = holder.closest ? holder.closest('.ocr-pane-title') : null;
+            if (!title) return;
+            var box = document.getElementById('mikeMobileIoActions');
+            if (!box) {
+                box = document.createElement('div');
+                box.id = 'mikeMobileIoActions';
+            }
+            if (box.parentElement !== holder) holder.insertBefore(box, holder.firstChild);
+            if (imp.parentElement !== box) box.appendChild(imp);
+            if (expWrap.parentElement !== box) box.appendChild(expWrap);
+        }
+;
+
+        // 回到桌面宽度：导入/导出 放回识别结果菜单栏末尾
+        function mikeRestoreIoActions() {
+            var box = document.getElementById('mikeMobileIoActions');
+            var imp = document.getElementById('ocrImportBtn');
+            var expMenu = document.getElementById('ocrExportMenu');
+            var expWrap = (expMenu && expMenu.closest) ? expMenu.closest('.ocr-dropdown') : null;
+            var anchor = window._mikeMobileIoAnchor;
+            var parent = (anchor && anchor.parent && anchor.parent.isConnected) ? anchor.parent
+                : document.querySelector('#ocrRightPane > .ocr-pane-header .ocr-pane-title > div:last-child');
+            if (imp && expWrap && parent && imp.parentElement !== parent) {
+                parent.appendChild(imp);
+                parent.appendChild(expWrap);
+            }
+            if (box && box.parentElement) box.parentElement.removeChild(box);
+        }
+;
+
+        // 竖屏：图像预览第二行（书签/LAST/夹注处理/标记版心/分栏）等宽撑满整行
+        function mikeFillLeftPaneRow2() {
+            var title = document.querySelector('#ocrLeftPane > .ocr-pane-header .ocr-pane-title');
+            if (!title) return;
+            var start = false;
+            Array.prototype.forEach.call(title.children, function(el) {
+                if (el.id === 'mikeMobilePaneBreak') { start = true; return; }
+                if (el.classList && (el.classList.contains('mk-mobile-break') || el.id === 'mikeMobilePaneBreak')) { start = true; return; }
+                if (!start) return;
+                el.classList.add('mike-mobile-fill');
+            });
+        }
+;
+
+        function mikeClearLeftPaneRow2() {
+            document.querySelectorAll('#ocrLeftPane .mike-mobile-fill').forEach(function(el) {
+                el.classList.remove('mike-mobile-fill');
+            });
+        }
+;
+
+
+        // 同步格式条右侧符号：收起时向上箭头（点击展开），展开时向下箭头（点击收起）
+        function mikeSyncMobileToolbarToggle() {
+            var toolbarBottom = document.getElementById('ocrToolbarBottom');
+            if (!toolbarBottom) return;
+            var collapsed = toolbarBottom.classList.contains('mike-mobile-collapsed');
+            mikeFormatBarActions();
+            var toggle = document.getElementById('mikeMobileBarToggle');
+            if (toggle) {
+                toggle.innerHTML = collapsed ? '<i class="fas fa-chevron-up"></i>' : '<i class="fas fa-chevron-down"></i>';
+                toggle.title = collapsed ? '展开工具栏' : '收起工具栏';
+            }
+            var bar = document.getElementById('ocrToolbarCollapsed');
+            if (bar) bar.classList.add('hidden');
+        }
+;
+
+        // 回到桌面宽度：AI助手回到工具栏内容区，格式条右侧的符号容器移除
+        function mikeRestoreMobileToolbarNodes() {
+            var aiBtn = document.getElementById('ocrAiAssistantBtn');
+            var content = document.getElementById('ocrToolbarContent');
+            var toolbarBottom = document.getElementById('ocrToolbarBottom');
+            if (toolbarBottom) toolbarBottom.classList.remove('mike-mobile-collapsed');
+            if (aiBtn && content && aiBtn.parentElement !== content) content.appendChild(aiBtn);
+            var box = document.getElementById('mikeMobileFormatActions');
+            if (box && box.parentElement) box.parentElement.removeChild(box);
+            mikeRestoreIoActions();
+            mikeClearLeftPaneRow2();
+            var bar = document.getElementById('ocrToolbarCollapsed');
+            if (bar) bar.classList.add('hidden');
+            // 回到桌面宽度：恢复 hover 打开下拉的原有行为
+            mikeApplyMobileDropdowns(false);
+        }
+;
+
+        // 手机没有鼠标悬停：源码里的下拉多是 onmouseenter 打开、点击再 toggle 关闭，
+        // 触摸时一次点击会先触发 mouseenter 再触发 click，等于“开了又关”，表现为点了没反应。
+        // 竖屏统一摘掉 hover 绑定改为点击驱动；主题按钮原本只有 hover、没有 click，这里补上。
+        var _mikeDropdownHoverBackup = [];
+
+        function mikeApplyMobileDropdowns(enable) {
+            if (enable) {
+                var nodes = document.querySelectorAll('[onmouseenter*="hoverShow"],[onmouseleave*="hoverHide"]');
+                Array.prototype.forEach.call(nodes, function(el) {
+                    if (el.getAttribute('data-mike-hover-saved') === '1') return;
+                    el.setAttribute('data-mike-hover-enter', el.getAttribute('onmouseenter') || '');
+                    el.setAttribute('data-mike-hover-leave', el.getAttribute('onmouseleave') || '');
+                    el.setAttribute('data-mike-hover-saved', '1');
+                    el.onmouseenter = null;
+                    el.onmouseleave = null;
+                    el.removeAttribute('onmouseenter');
+                    el.removeAttribute('onmouseleave');
+                });
+                var themeBtn = document.getElementById('themeToggleBtn');
+                if (themeBtn && themeBtn.getAttribute('data-mike-theme-click') !== '1') {
+                    themeBtn.setAttribute('data-mike-theme-click', '1');
+                    themeBtn.addEventListener('click', mikeMobileThemeToggleClick, true);
+                    document.addEventListener('click', mikeMobileDropdownOutside, true);
+                }
+            } else {
+                Array.prototype.forEach.call(document.querySelectorAll('[data-mike-hover-saved="1"]'), function(el) {
+                    var enter = el.getAttribute('data-mike-hover-enter') || '';
+                    var leave = el.getAttribute('data-mike-hover-leave') || '';
+                    if (enter) el.setAttribute('onmouseenter', enter); else el.removeAttribute('onmouseenter');
+                    if (leave) el.setAttribute('onmouseleave', leave); else el.removeAttribute('onmouseleave');
+                    el.removeAttribute('data-mike-hover-saved');
+                    el.removeAttribute('data-mike-hover-enter');
+                    el.removeAttribute('data-mike-hover-leave');
+                });
+                var themeBtn2 = document.getElementById('themeToggleBtn');
+                if (themeBtn2 && themeBtn2.getAttribute('data-mike-theme-click') === '1') {
+                    themeBtn2.removeAttribute('data-mike-theme-click');
+                    themeBtn2.removeEventListener('click', mikeMobileThemeToggleClick, true);
+                    document.removeEventListener('click', mikeMobileDropdownOutside, true);
+                }
+                mikeCloseMobileDropdowns([document.getElementById('themeDropdown')]);
+            }
+        }
+;
+
+        // 竖屏：主题按钮点击切换（capture 阶段拦下，防止冒泡到 document 的“点击外部关闭”而瞬间消失）
+        function mikeMobileThemeToggleClick(ev) {
+            var btn = document.getElementById('themeToggleBtn');
+            if (!btn || !ev || !(ev.target === btn || btn.contains(ev.target))) return;
+            ev.preventDefault();
+            ev.stopPropagation();
+            var dd = document.getElementById('themeDropdown');
+            if (!dd) return;
+            var isOpen = !dd.classList.contains('hidden') && getComputedStyle(dd).display !== 'none';
+            mikeCloseMobileDropdowns([dd]);
+            if (!isOpen) {
+                dd.classList.remove('hidden');
+                dd.style.display = 'block';
+                btn.setAttribute('aria-expanded', 'true');
+            } else {
+                btn.setAttribute('aria-expanded', 'false');
+            }
+        }
+;
+
+        // 竖屏：点空白处收起三个顶部下拉（capture 阶段，不受内部 stopPropagation 影响）
+        function mikeMobileDropdownOutside(ev) {
+            var t = ev && ev.target;
+            if (!t) return;
+            var apiList = document.getElementById('ocrApiList');
+            var ocrMod = document.getElementById('ocrEngineModule');
+            if (apiList && ocrMod && !ocrMod.contains(t)) {
+                apiList.classList.add('hidden');
+                apiList.style.display = 'none';
+            }
+            var aiList = document.getElementById('ocrAiModelOptions');
+            var aiMod = document.getElementById('ocrAiEngineModule');
+            if (aiList && aiMod && !aiMod.contains(t)) aiList.classList.add('hidden');
+            // 主题菜单：点菜单和按钮以外的地方也要收起，否则会盖住引擎选择器
+            var themeDd = document.getElementById('themeDropdown');
+            var themeBtn = document.getElementById('themeToggleBtn');
+            if (themeDd && themeBtn && !themeDd.contains(t) && !themeBtn.contains(t)) {
+                themeDd.style.display = 'none';
+                themeDd.classList.add('hidden');
+                themeBtn.setAttribute('aria-expanded', 'false');
+            }
+        }
+;
+
+        function mikeCloseMobileDropdowns(exceptList) {
+            var keep = exceptList || [];
+            var menus = document.querySelectorAll('.ocr-dropdown-content');
+            Array.prototype.forEach.call(menus, function(menu) {
+                if (keep.indexOf(menu) >= 0) return;
+                menu.style.display = 'none';
+                menu.classList.add('hidden');
+            });
+        }
+;
+
+        // 竖屏下窗口尺寸变化（旋转、地址栏收起）时保持工具收纳状态
+        function mikeBindMobileToolsResize() {
+            if (window._mikeMobileToolsResizeBound) return;
+            window._mikeMobileToolsResizeBound = true;
+            var timer = 0;
+            window.addEventListener('resize', function() {
+                clearTimeout(timer);
+                timer = setTimeout(function() {
+                    if (isMobilePortraitTools()) mikeApplyMobileToolsLayout(false);
+                    else {
+                        mikeExitMobileAiStudyLayout();
+                        mikeRestorePunctBtn(); mikeRestoreBookmarkBtn(); mikeRestoreMainOcrBtn();
+                        mikeRestoreMobileToolbarNodes(); mikeRestoreIoActions(); mikeClearLeftPaneRow2();
+                    }
+                }, 200);
+            }, { passive: true });
         }
 ;
 
@@ -1296,9 +1878,54 @@
             }
             return changed;
         }
-;
-
-
+        function normalizeLegacyPaddleVl16Spotting(cfg) {
+            if (!cfg || typeof cfg !== 'object') return false;
+            const ocrConfigs = cfg.ocrConfigs && typeof cfg.ocrConfigs === 'object' ? cfg.ocrConfigs : (cfg.ocrConfigs = {});
+            const canonicalKey = 'paddle_PaddleOCR-VL-1.6';
+            const canonicalVersion = 'PaddleOCR-VL-1.6';
+            const aliasKeys = Object.keys(ocrConfigs).filter(key => key !== canonicalKey && (
+                /^paddle_PaddleOCR-VL-1\.6-Spotting$/i.test(key)
+                || (String(ocrConfigs[key] && ocrConfigs[key].provider || '').toLowerCase() === 'paddle'
+                    && /^PaddleOCR-VL-1\.6-Spotting$/i.test(String(ocrConfigs[key].version || '')))));
+            let changed = false;
+            aliasKeys.forEach(aliasKey => {
+                const alias = ocrConfigs[aliasKey] || {};
+                const current = ocrConfigs[canonicalKey] || {};
+                const merged = Object.assign({}, alias, current, { provider: 'paddle' });
+                ['key', 'url'].forEach(field => {
+                    if (!current[field] && alias[field]) merged[field] = alias[field];
+                });
+                if (!merged.version || /^PaddleOCR-VL-1\.6-Spotting$/i.test(String(merged.version))) merged.version = canonicalVersion;
+                if (!merged.model || /^PaddleOCR-VL-1\.6-Spotting$/i.test(String(merged.model))) merged.model = canonicalVersion;
+                ocrConfigs[canonicalKey] = merged;
+                delete ocrConfigs[aliasKey];
+                changed = true;
+            });
+            const canonical = ocrConfigs[canonicalKey];
+            if (canonical && String(canonical.provider || 'paddle').toLowerCase() === 'paddle') {
+                if (/^PaddleOCR-VL-1\.6-Spotting$/i.test(String(canonical.version || ''))) {
+                    canonical.version = canonicalVersion;
+                    changed = true;
+                }
+                if (/^PaddleOCR-VL-1\.6-Spotting$/i.test(String(canonical.model || ''))) {
+                    canonical.model = canonicalVersion;
+                    changed = true;
+                }
+            }
+            if (cfg.ocr && String(cfg.ocr.provider || '').toLowerCase() === 'paddle'
+                && (/^PaddleOCR-VL-1\.6-Spotting$/i.test(String(cfg.ocr.version || ''))
+                    || /^PaddleOCR-VL-1\.6-Spotting$/i.test(String(cfg.ocr.model || '')))) {
+                const canonical = ocrConfigs[canonicalKey] || {};
+                if (/^PaddleOCR-VL-1\.6-Spotting$/i.test(String(cfg.ocr.version || ''))) cfg.ocr.version = canonicalVersion;
+                if (/^PaddleOCR-VL-1\.6-Spotting$/i.test(String(cfg.ocr.model || ''))) cfg.ocr.model = canonicalVersion;
+                if (!cfg.ocr.version) cfg.ocr.version = canonicalVersion;
+                if (!cfg.ocr.model) cfg.ocr.model = canonicalVersion;
+                if (!cfg.ocr.key && canonical.key) cfg.ocr.key = canonical.key;
+                if (!cfg.ocr.url && canonical.url) cfg.ocr.url = canonical.url;
+                changed = true;
+            }
+            return changed;
+        }
         function getOcrModelSelectionRemark(configItem) {
             if (!configItem) return '';
             var provider = String(configItem.provider || '').toLowerCase();
@@ -1315,6 +1942,7 @@
             }
             if (provider === 'paddle') {
                 var paddleRemarks = {
+                    'PaddleOCR-Mix': 'VL1.8文字+V6坐标，双层PDF',
                     'PaddleOCR-VL-1.8': '刻本抄本稿本，双层PDF',
                     'PaddleOCR-VL-1.6': '刻本抄本稿本，双层PDF',
                     'PP-OCRv6': '刻本抄本，双层PDF'
@@ -1352,7 +1980,8 @@
 
             const cfg = JSON.parse(raw || '{}');
             const kandianVersionsMigrated = normalizeKandianOcrVersions(cfg);
-            if (purgeRemovedHunyuanOcrConfigs(cfg) || normalizeLegacyQwenModels(cfg) || normalizeRemovedZhipuVisionModels(cfg) || normalizeRemovedVolcengineDoubaoModels(cfg) || kandianVersionsMigrated) {
+            const paddleVl16Migrated = normalizeLegacyPaddleVl16Spotting(cfg);
+            if (purgeRemovedHunyuanOcrConfigs(cfg) || normalizeLegacyQwenModels(cfg) || normalizeRemovedZhipuVisionModels(cfg) || normalizeRemovedVolcengineDoubaoModels(cfg) || kandianVersionsMigrated || paddleVl16Migrated) {
                 sSet(CONFIG_KEY, JSON.stringify(cfg));
             }
             const ocrConfigs = cfg.ocrConfigs || {};
@@ -1394,6 +2023,7 @@
                 const provider = pCfg.provider || baseProvider;
                 if (provider === 'renzier') continue;
                 if (provider === 'firered') continue;
+                if (provider === 'paddle' && /^PaddleOCR-VL-1\.6-Spotting$/i.test(String(pCfg.version || ''))) continue;
                 if (provider === 'paddle' && String(pCfg.version || (p.includes('_') ? p.split('_').slice(1).join('_') : '')).toLowerCase() === 'pp-structurev3') continue;
                 if (isRemovedHunyuanOcrConfig(provider, pCfg)) continue;
 
@@ -1432,6 +2062,47 @@
                         version: version,
                         pCfg: pCfg,
                         isActive: currentOcr.provider === provider && currentOcr.version === version
+                    });
+                }
+            }
+
+            // Paddle VL 家族与 Mix 共用凭据；每个模型都保留独立的列表选项。
+            {
+                var paddleCredentialConfig = null;
+                var paddleCredentialKeys = [
+                    'paddle_PaddleOCR-VL-1.6',
+                    'paddle_PaddleOCR-VL-1.8',
+                    'paddle_PaddleOCR-Mix'
+                ];
+                for (var pci = 0; pci < paddleCredentialKeys.length && !paddleCredentialConfig; pci++) {
+                    var preferredPaddleConfig = ocrConfigs[paddleCredentialKeys[pci]];
+                    if (preferredPaddleConfig && (preferredPaddleConfig.key || preferredPaddleConfig.url)) {
+                        paddleCredentialConfig = preferredPaddleConfig;
+                    }
+                }
+                if (!paddleCredentialConfig && currentOcr.provider === 'paddle' && (currentOcr.key || currentOcr.url)) {
+                    paddleCredentialConfig = currentOcr;
+                }
+                if (!paddleCredentialConfig) {
+                    var anyPaddleKey = Object.keys(ocrConfigs).find(function(key) {
+                        var candidate = ocrConfigs[key];
+                        var candidateProvider = String(candidate && candidate.provider || key.split('_')[0] || '').toLowerCase();
+                        return candidateProvider === 'paddle' && candidate && (candidate.key || candidate.url);
+                    });
+                    if (anyPaddleKey) paddleCredentialConfig = ocrConfigs[anyPaddleKey];
+                }
+                if (paddleCredentialConfig) {
+                    ['PaddleOCR-VL-1.8', 'PaddleOCR-VL-1.6', 'PaddleOCR-Mix'].forEach(function(version) {
+                        if (items.some(function(i) { return i.provider === 'paddle' && i.version === version; })) return;
+                        seen.add('paddle_' + version);
+                        var modelConfig = Object.assign({}, paddleCredentialConfig, {
+                            provider: 'paddle', version: version, model: version
+                        });
+                        items.push({
+                            displayName: version, provider: 'paddle', version: version,
+                            pCfg: modelConfig,
+                            isActive: currentOcr.provider === 'paddle' && currentOcr.version === version
+                        });
                     });
                 }
             }
@@ -1501,7 +2172,7 @@
             });
             function compareOcrDisplayName(a, b) {
                 var an = a.displayName || '', bn = b.displayName || '';
-                var paddleOnlineOrder = { 'PaddleOCR-VL-1.8': 1, 'PaddleOCR-VL-1.6': 2, 'PP-OCRv6': 3 };
+                var paddleOnlineOrder = { 'PaddleOCR-VL-1.8': 1, 'PaddleOCR-VL-1.6': 2, 'PaddleOCR-Mix': 3, 'PP-OCRv6': 4 };
                 var ao = a.provider === 'paddle' ? (paddleOnlineOrder[a.version] || 0) : 0;
                 var bo = b.provider === 'paddle' ? (paddleOnlineOrder[b.version] || 0) : 0;
                 if (ao || bo) {
@@ -1770,7 +2441,10 @@
                 var isRecommendedOcrModel = (configItem.provider === 'paddle' && configItem.version === 'PP-OCRv6')
                     || (configItem.provider === 'baidu' && configItem.version === '高精度含位置版')
                     || (configItem.provider === 'kandian' && configItem.version === 'v2');
+                var isPaddleGreenModel = configItem.provider === 'paddle'
+                    && ['PaddleOCR-VL-1.6', 'PaddleOCR-VL-1.8', 'PaddleOCR-Mix'].indexOf(configItem.version) >= 0;
                 if (isRecommendedOcrModel) modelLabel.className = 'ocr-model-recommended';
+                else if (isPaddleGreenModel) modelLabel.className = 'text-green-700 font-medium';
                 modelAndStatus.appendChild(modelLabel);
                 if (configItem.isActive) {
                     var activeIcon = document.createElement('i');
@@ -1799,7 +2473,7 @@
 
                     currentModelSpan.className = isRecommendedOcrModel
                         ? 'whitespace-nowrap ocr-model-recommended'
-                        : 'whitespace-nowrap';
+                        : (isPaddleGreenModel ? 'whitespace-nowrap text-green-700 font-medium' : 'whitespace-nowrap');
                 }
 
                 item.onclick = (e) => {
@@ -3189,6 +3863,15 @@
                     }),
                     signal: controller.signal
                 });
+            } catch (fetchError) {
+                // 原来这里直接把 TypeError('Failed to fetch') 抛给用户，看不出是
+                // 本机 8082 服务没起来还是被别的程序占了，故换成可执行的提示。
+                if (fetchError && fetchError.name === 'AbortError') {
+                    throw new Error('本机双层PDF服务超过10分钟未返回，已取消；请减少导出页数后重试');
+                }
+                var detail = (fetchError && (fetchError.message || fetchError)) || '未知网络错误';
+                throw new Error('无法连接本机双层PDF服务（127.0.0.1:8082）：' + detail
+                    + '。请确认 8082 端口未被占用，并重启米壳OCR后重试');
             } finally {
                 clearTimeout(timer);
             }
@@ -5656,7 +6339,7 @@ body div { display: inline; }
                 if (title) title.textContent = 'AI古文研读';
                 var sn = localStorage.getItem('v22_softwareName') || '米壳';
                 var mt = document.getElementById('ocrMainTitle');
-                if (mt) mt.textContent = sn + 'AI古文研读工具 V7.8';
+                if (mt) mt.textContent = sn + 'AI古文研读工具 V7.9';
                 restructureForAiMode(true);
             } else {
                 leftPane.style.display = '';
@@ -5671,7 +6354,7 @@ body div { display: inline; }
                 if (title) title.textContent = 'OCR结果';
                 var sn2 = localStorage.getItem('v22_softwareName') || '米壳';
                 var mt2 = document.getElementById('ocrMainTitle');
-                if (mt2) mt2.textContent = sn2 + 'OCR古籍智能整理系统 V7.8';
+                if (mt2) mt2.textContent = sn2 + 'OCR古籍智能整理系统 V7.9';
                 restructureForAiMode(false);
             }
             // 折叠/展开后通过重排确保AI助手按钮h-full生效
@@ -5686,6 +6369,7 @@ body div { display: inline; }
                 document.querySelectorAll('.ocr-mode-option-h').forEach(function(o) { o.classList.remove('active'); });
                 var _modeOpt = document.querySelector('.ocr-mode-option-h[data-mode="' + (ocrLeftPanelCollapsed ? 'ai_study' : 'mike') + '"]');
                 if (_modeOpt) _modeOpt.classList.add('active');
+                try { if (typeof mikeSyncMobileModeToggle === 'function') mikeSyncMobileModeToggle(); } catch (e) {}
             }
             // 折叠/展开后恢复编辑器焦点，保持光标闪烁
             var _ed = document.getElementById('ocrResultEditor');
@@ -5694,17 +6378,43 @@ body div { display: inline; }
 ;
 
         function switchOcrMode(mode) {
-            mode = mode === 'ai_study' ? 'ai_study' : 'mike';
-            if (mode === 'ai_study') {
-                if (!ocrLeftPanelCollapsed) toggleOcrLeftPanel();
-            } else {
-                if (ocrLeftPanelCollapsed) toggleOcrLeftPanel();
-                var toggle = document.getElementById('ocrLeftPanelToggle');
-                if (toggle && toggle.style.display === 'none') toggle.style.display = '';
+            var modules = window.__mikeOptionalModules || {};
+            if (mode === 'plocr' && (modules.plocr !== true || typeof plocrShow !== 'function')) mode = 'mike';
+            if (mode === 'ocr_eval' && (modules.ocrEval !== true || typeof ocrEvalShow !== 'function')) mode = 'mike';
+            if (mode !== 'plocr' && typeof plocrHide === 'function') plocrHide();
+            // 确保按钮状态与当前模式一致（plocrHide在visible=false时直接return，可能跳过按钮恢复）
+            var btn = document.getElementById('plocrToggleBtn');
+            if (btn && mode !== 'plocr') {
+                btn.textContent = 'PLO';
+                btn.title = '进入批量OCR与文档转MD';
+                btn.onclick = function(){ switchOcrMode('plocr'); };
             }
-            document.querySelectorAll('.ocr-mode-option-h').forEach(function(option) {
-                option.classList.toggle('active', option.getAttribute('data-mode') === mode);
-            });
+            if (mode !== 'ocr_eval' && typeof ocrEvalState !== 'undefined' && ocrEvalState.mode === 'visible' && typeof ocrEvalHide === 'function') ocrEvalHide();
+            var readerRightPaneToggle = document.getElementById('readerRightPaneToggle');
+            if (readerRightPaneToggle) {
+                readerRightPaneToggle.style.display = (mode === 'plocr' || mode === 'ocr_eval') ? 'none' : '';
+            }
+            document.querySelectorAll('.ocr-mode-option-h').forEach(function(o) { o.classList.remove('active'); });
+            var opt = document.querySelector('.ocr-mode-option-h[data-mode="' + mode + '"]');
+            if (opt) opt.classList.add('active');
+            try { if (typeof mikeSyncMobileModeToggle === 'function') mikeSyncMobileModeToggle(); } catch (e) {}
+
+            if (mode === 'plocr') {
+                if (typeof plocrShow === 'function') plocrShow();
+            } else if (mode === 'mike') {
+                if (ocrLeftPanelCollapsed) toggleOcrLeftPanel();
+                var _tb = document.getElementById('ocrLeftPanelToggle');
+                if (_tb && _tb.style.display === 'none') _tb.style.display = '';
+            } else if (mode === 'ai_study') {
+                if (!ocrLeftPanelCollapsed) toggleOcrLeftPanel();
+            } else if (mode === 'ocr_eval') {
+                if (typeof ocrEvalShow === 'function') ocrEvalShow();
+            }
+            // 竖屏：模式重排后重新套用竖屏布局（AI 研读模式与常规模式各自一套摆放）
+            if (typeof isMobilePortraitTools === 'function' && isMobilePortraitTools()) {
+                mikeApplyMobileToolsLayout(false);
+                mikeSyncMobileToolbarToggle();
+            }
             try {
                 var raw = sGet(CONFIG_KEY);
                 if (raw) {
@@ -5712,7 +6422,7 @@ body div { display: inline; }
                     cfg.defaultOpenPage = 'ocr_' + mode;
                     sSet(CONFIG_KEY, JSON.stringify(cfg));
                 }
-            } catch (e) {}
+            } catch(e) {}
         }
 ;
 
@@ -5825,6 +6535,16 @@ body div { display: inline; }
             initOcrEvents(); // 初始化选区监听和快捷键
             saveOcrHistory(); // 初始状态入栈
             setOcrLayout(ocrState.currentLayout); // 设置初始布局
+            // 手机竖屏：工具统一收到底部工具栏，首次打开默认收起
+            if (isMobilePortraitTools()) {
+                if (!window._mikeMobileToolsInit) {
+                    window._mikeMobileToolsInit = true;
+                    mikeApplyMobileToolsLayout(true);
+                } else {
+                    mikeApplyMobileToolsLayout(false);
+                }
+                mikeBindMobileToolsResize();
+            }
             requestAnimationFrame(function() {
                 // 先定位翻页组，再按翻页组的最终位置摆放缩放组，避免交叠。
                 initOcrPageNavControlsDrag();
@@ -7587,7 +8307,9 @@ body div { display: inline; }
             event.stopPropagation();
             const menu = document.getElementById('ocrExportMenu');
             if (menu) {
-                const isHidden = window.getComputedStyle(menu).display === 'none';
+                // 竖屏触摸时浏览器会先模拟 :hover 打开菜单（样式表 display:block），
+                // 若用计算值判断，点击会立刻把它关掉，表现为“点了没反应”。改看内联状态。
+                const isHidden = menu.style.display !== 'block';
                 // 关闭其他可能打开的 OCR 菜单
                 document.querySelectorAll('.ocr-dropdown-content').forEach(m => {
                     m.style.display = 'none';
@@ -7761,6 +8483,35 @@ body div { display: inline; }
             const ocrEngineDisplay = document.getElementById('ocrEngineInfo');
             const ocrTimeDisplay = document.getElementById('ocrTimeInfo');
             const currentOcrModel = document.getElementById('currentOcrModel');
+            var _visibleOcrSelection = currentOcrModel ? String(currentOcrModel.textContent || '').trim() : '';
+            var _rememberedOcrSelection = typeof getLastOcrEngineSelection === 'function'
+                ? getLastOcrEngineSelection() : null;
+            if (_rememberedOcrSelection && _rememberedOcrSelection.provider === 'paddle'
+                && _rememberedOcrSelection.version
+                && _visibleOcrSelection === _rememberedOcrSelection.version) {
+                var _storedOcrVersion = String(cfg.ocr && (cfg.ocr.version || cfg.ocr.model) || '');
+                if (!cfg.ocr || cfg.ocr.provider !== 'paddle' || _storedOcrVersion !== _rememberedOcrSelection.version) {
+                    var _selectedPaddleConfig = cfg.ocrConfigs && cfg.ocrConfigs['paddle_' + _rememberedOcrSelection.version];
+                    if ((!_selectedPaddleConfig || (!_selectedPaddleConfig.key && !_selectedPaddleConfig.url))
+                        && typeof paddleConfigKeyFor === 'function' && cfg.ocrConfigs) {
+                        _selectedPaddleConfig = cfg.ocrConfigs[paddleConfigKeyFor(_rememberedOcrSelection.version)];
+                    }
+                    var _existingPaddleConfig = cfg.ocr && cfg.ocr.provider === 'paddle' ? cfg.ocr : {};
+                    var _selectedPaddleBase = Object.assign({}, _selectedPaddleConfig || {}, _existingPaddleConfig);
+                    cfg.ocr = Object.assign({}, _selectedPaddleBase, {
+                        provider: 'paddle',
+                        version: _rememberedOcrSelection.version,
+                        model: _rememberedOcrSelection.version,
+                        displayName: _visibleOcrSelection
+                    });
+                    sSet(CONFIG_KEY, JSON.stringify(cfg));
+                    __mikeJiazhuDiag('顶部 Paddle 模型与运行配置不一致，已在识别前同步', {
+                        visible: _visibleOcrSelection,
+                        previous: _storedOcrVersion,
+                        selected: _rememberedOcrSelection.version
+                    });
+                }
+            }
             const startTime = Date.now();
             const operationId = window.__mikeOcrOperationId;
             
@@ -8443,7 +9194,7 @@ body div { display: inline; }
 
                 ocrResult = applyCenterlineMarkToOcrPayload(ocrResult, activePageSize, activePageNumber);
 
-                // 夹注后处理兜底：三套引擎原本各自在 OCR 直达路径里调用完整版算法；
+                // PP-OCRv6、百度高精度含位置版和看典 OCR 的夹注后处理兜底；
                 // 若因分区、缓存或直达路径分支跳过，这里按同一套原函数补跑一次。
                 // 已经写过夹注元数据/纠序标记的结果绝不重复处理，避免重复加括号。
                 if (ocrResult && typeof ocrResult === 'object'
@@ -11821,12 +12572,31 @@ function resolveDeepSeekCoordinateTargetSize(pageNumber, fallbackSize) {
             }
             if (!refSize) return; // 仍然没有参考尺寸时退出
 
-            // 偏移匹配为主（编辑后回退文本匹配）
-            var matches = forceExactTextMatch ? [] : currentResults.filter(function(item) {
-                if (isPoint) return startOffset >= item.start && startOffset < item.end;
-                return Math.max(startOffset, item.start) < Math.min(endOffset, item.end);
-            });
-            if (matches.length > 0 && selectedText
+            // 全选时浏览器可能把选区端点放在编辑器元素/换行节点上，
+            // DOM 纯文本偏移与 OCR 坐标偏移偶尔会差一个换行。若选中文字与
+            // 当前单页正文相同，直接选中该页全部有效框，不依赖 Range 偏移。
+            var normalizeSelectionText = function(value) {
+                return String(value || '').replace(/[\s\u200B-\u200D\uFEFF]+/g, '');
+            };
+            var editor = document.getElementById('ocrResultEditor');
+            var normalizedSelection = normalizeSelectionText(selectedText);
+            var normalizedEditorText = editor ? normalizeSelectionText(editor.innerText || editor.textContent) : '';
+            var wholeCurrentPageSelected = !forceExactTextMatch && !!normalizedSelection
+                && editor && editor.dataset.ocrPage !== 'multi'
+                && !editor.querySelector('.ocr-ai-answer-block')
+                && normalizedSelection === normalizedEditorText;
+
+            // 偏移匹配为主（编辑后回退文本匹配）；整页全选走正文等值兜底。
+            var matches = wholeCurrentPageSelected
+                ? currentResults.filter(function(item) { return item && item.box; })
+                : (forceExactTextMatch ? [] : currentResults.filter(function(item) {
+                    if (isPoint) return startOffset >= item.start && startOffset < item.end;
+                    return Math.max(startOffset, item.start) < Math.min(endOffset, item.end);
+                }));
+            if (wholeCurrentPageSelected) {
+                console.log('[高亮] 检测到当前页全文选区，按正文匹配全部框:', matches.length);
+            }
+            if (!wholeCurrentPageSelected && matches.length > 0 && selectedText
                 && !ocrOffsetSelectionMatchesText(matches, startOffset, endOffset, selectedText)) {
                 console.info('[高亮] 选区偏移与文字内容不一致，改用 OCR 文本精确匹配:', {
                     start: startOffset, end: endOffset, selectedText: selectedText
@@ -11879,6 +12649,7 @@ function resolveDeepSeekCoordinateTargetSize(pageNumber, fallbackSize) {
             }
 
             if (matches.length > 0) {
+                var highlightFragment = document.createDocumentFragment();
                 matches.forEach(function(match) {
                     if (match && match.box) {
                         var box = match.box;
@@ -11921,9 +12692,12 @@ function resolveDeepSeekCoordinateTargetSize(pageNumber, fallbackSize) {
                         hl.className = 'ocr-highlight-box';
                         hl.style.cssText = 'position:absolute;left:' + leftPct + '%;top:' + topPct + '%;width:' + wPct + '%;height:' + hPct + '%;background:rgba(59,130,246,0.3);border:1.5px solid #3b82f6;pointer-events:none;z-index:100;border-radius:2px;';
                         if (matches.length === 1 || match === matches[0]) console.log('[HIGHLIGHT BOX RENDER] left='+leftPct.toFixed(1)+'% top='+topPct.toFixed(1)+'% w='+wPct.toFixed(1)+'% h='+hPct.toFixed(1)+'% overlayW='+overlay.offsetWidth+' overlayH='+overlay.offsetHeight);
-                        overlay.appendChild(hl);
+                        highlightFragment.appendChild(hl);
                     }
                 });
+                // 全选时可能一次创建数百个字框；用一个 fragment 批量写入，
+                // 避免逐个插入导致 WebView 反复更新覆盖层。
+                overlay.appendChild(highlightFragment);
                 
                 // 选区高亮不再自动滚动预览区：scrollIntoView 会连带滚动左侧
                 // 图片容器，导致全选文本后图版顶部被裁掉。图版位置由用户掌控。
@@ -15169,6 +15943,111 @@ ${textToProcess}`;
 
 
         // --- Config & Security ---
+
+        // 关闭按钮行为（仅桌面版）：勾选=缩到托盘，取消=彻底退出；截图OCR启用时不受此限。
+        // 设置通过同源 HTTP 桥 /__mike/desktop-prefs 与桌面壳交互：WebView 的 pywebview API
+        // 不保证在页面脚本之前注入，用 HTTP 更可靠。
+        var _mikeDesktopPrefsKnown = null; // null=未判定 true=桌面版 false=网页版
+
+        // 网页版构建会写入 window.__MIKE_WEB_EDITION__ 或 body[data-mike-edition=web]。
+        // 只有它才隐藏该选项；源码运行/桌面壳一律显示，不看网络探测结果。
+        function mikeIsWebEdition() {
+            if (window.__MIKE_WEB_EDITION__ === true) return true;
+            try {
+                if (document.documentElement && document.documentElement.getAttribute('data-mike-edition') === 'web') return true;
+                if (document.body && document.body.getAttribute('data-mike-edition') === 'web') return true;
+            } catch (e) { /* 忽略 */ }
+            return false;
+        }
+
+        function postCloseToTrayViaPywebview(enabled) {
+            try {
+                var api = window.pywebview && window.pywebview.api;
+                if (api && typeof api.set_close_to_tray === 'function') {
+                    api.set_close_to_tray(!!enabled);
+                    return true;
+                }
+            } catch (e) { /* 忽略 */ }
+            return false;
+        }
+
+        function readCloseToTrayPreference() {
+            var raw = '';
+            try { raw = (typeof sGet === 'function' && typeof CONFIG_KEY === 'string') ? sGet(CONFIG_KEY) : ''; } catch (e) { raw = ''; }
+            var cfg = {};
+            try { cfg = raw ? JSON.parse(raw) : {}; } catch (e) { cfg = {}; }
+            return cfg.closeToTray !== false;
+        }
+
+        function writeCloseToTrayPreference(enabled) {
+            try {
+                if (typeof sGet !== 'function' || typeof sSet !== 'function' || typeof CONFIG_KEY !== 'string') return;
+                var raw = sGet(CONFIG_KEY), cfg = {};
+                try { cfg = raw ? JSON.parse(raw) : {}; } catch (e) { cfg = {}; }
+                cfg.closeToTray = !!enabled;
+                sSet(CONFIG_KEY, JSON.stringify(cfg));
+            } catch (e) { /* 本地存储不可用时忽略，仍会尝试写桌面壳 */ }
+        }
+
+        function postCloseToTrayPreference(enabled) {
+            if (_mikeDesktopPrefsKnown === false) return null;
+            try {
+                return fetch('/__mike/desktop-prefs', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+                    body: JSON.stringify({ closeToTray: !!enabled })
+                }).then(function (response) {
+                    if (!response.ok) throw new Error('prefs http ' + response.status);
+                    return response.json();
+                }).catch(function () { postCloseToTrayViaPywebview(enabled); return null; });
+            } catch (e) { postCloseToTrayViaPywebview(enabled); return null; }
+        }
+
+        function loadCloseToTraySetting() {
+            var row = document.getElementById('closeToTraySettingRow');
+            var el = document.getElementById('closeToTrayEnabled');
+            var stored = readCloseToTrayPreference();
+            if (el) el.checked = stored;
+            if (!row) return stored;
+            // 只有网页版构建（注入了 __MIKE_WEB_EDITION__）才隐藏；
+            // 桌面壳/源码运行一律直接显示，不再依赖 /__mike/desktop-prefs 探测，
+            // 免得桥接口端口不同或登录跳转导致选项被误判隐藏。
+            if (mikeIsWebEdition()) {
+                _mikeDesktopPrefsKnown = false;
+                row.style.display = 'none';
+                return stored;
+            }
+            _mikeDesktopPrefsKnown = true;
+            row.style.display = '';
+            var settle = function (data) {
+                // 桥接口只用于校准勾选状态，拿不到就保持本地缓存的取值。
+                if (data && data.desktop && typeof data.closeToTray === 'boolean' && el) {
+                    el.checked = data.closeToTray;
+                }
+            };
+            try {
+                var request = fetch('/__mike/desktop-prefs', { headers: { 'Accept': 'application/json' }, cache: 'no-store' });
+                request.then(function (response) { return response.ok ? response.json() : null; })
+                    .then(settle)
+                    .catch(function () { });
+            } catch (e) { /* 忽略，保持本地缓存值 */ }
+            return stored;
+        }
+
+        function updateCloseToTraySetting() {
+            var el = document.getElementById('closeToTrayEnabled');
+            if (!el) return;
+            writeCloseToTrayPreference(el.checked);
+            postCloseToTrayPreference(el.checked);
+        }
+
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', function () { loadCloseToTraySetting(); }, { once: true });
+        } else {
+            loadCloseToTraySetting();
+        }
+
+
         function loadOcrCompletionSoundSettings() {
             var raw = sGet(CONFIG_KEY), cfg = {};
             try { cfg = raw ? JSON.parse(raw) : {}; } catch (e) { cfg = {}; }
@@ -15268,8 +16147,9 @@ ${textToProcess}`;
             
             const ocrOptions = {
                 'paddle': {
-                    versions: ['PaddleOCR-VL-1.8', 'PaddleOCR-VL-1.6', 'PP-OCRv6', 'PP-OCRv6 (本地)', '✏️ 自定义模型...'],
+                    versions: ['PaddleOCR-VL-1.8', 'PaddleOCR-VL-1.6', 'PaddleOCR-Mix', 'PP-OCRv6', 'PP-OCRv6 (本地)', '✏️ 自定义模型...'],
                     versionUrls: {
+                        'PaddleOCR-Mix': 'https://paddleocr.aistudio-app.com/api/v2/ocr/jobs',
                         'PaddleOCR-VL-1.8': 'https://paddleocr.aistudio-app.com/api/v2/ocr/jobs',
                         'PaddleOCR-VL-1.6': 'https://paddleocr.aistudio-app.com/api/v2/ocr/jobs',
                         'PP-OCRv6': 'https://paddleocr.aistudio-app.com/api/v2/ocr/jobs',
@@ -15277,7 +16157,7 @@ ${textToProcess}`;
                     },
                     defaultUrl: 'https://paddleocr.aistudio-app.com/api/v2/ocr/jobs',
                     v2ApiUrl: 'https://paddleocr.aistudio-app.com/api/v2/ocr/jobs',
-                    v2Models: ['PaddleOCR-VL-1.8', 'PaddleOCR-VL-1.6', 'PP-OCRv6']
+                    v2Models: ['PaddleOCR-VL-1.8', 'PaddleOCR-VL-1.6', 'PaddleOCR-Mix', 'PP-OCRv6']
                 },
                 'mineru': {
                     versions: ['pipeline', 'vlm', '✏️ 自定义模型...'],
@@ -15399,9 +16279,21 @@ ${textToProcess}`;
                     } else if (!isCustom) {
                         // VL1.6 / VL1.8 共用同一份鉴权配置。
                         const configKey = paddleConfigKeyFor(selectedVersion);
-
-                        if (cfg.ocrConfigs[configKey] && cfg.ocrConfigs[configKey].key) {
-                            apiKeyInput.value = cfg.ocrConfigs[configKey].key;
+                        var vlSlot = cfg.ocrConfigs[configKey];
+                        var livePaddle = (cfg.ocr && cfg.ocr.provider === 'paddle') ? cfg.ocr : null;
+                        var vlFamily = (typeof isPaddleVlFamilyModel === 'function')
+                            ? isPaddleVlFamilyModel(selectedVersion)
+                            : String(selectedVersion || '').indexOf('PaddleOCR-VL') === 0;
+                        // VL 家族共用一个 Token。桌面版本地配置里曾残留 PP-StructureV3
+                        // 时代的旧 Token，与当前生效的 cfg.ocr.key 分裂：面板显示旧值，
+                        // 用户以为填对了，实际提交却 401。这里优先显示当前生效值。
+                        if (vlFamily && livePaddle && livePaddle.key && vlSlot && vlSlot.key
+                            && vlSlot.key !== livePaddle.key) {
+                            apiKeyInput.value = livePaddle.key;
+                        } else if (vlSlot && vlSlot.key) {
+                            apiKeyInput.value = vlSlot.key;
+                        } else if (vlFamily && livePaddle && livePaddle.key) {
+                            apiKeyInput.value = livePaddle.key;
                         } else {
                             const anyPaddle = Object.keys(cfg.ocrConfigs).find(k => k.startsWith('paddle_') && cfg.ocrConfigs[k].key);
                             if (anyPaddle) {
@@ -16486,6 +17378,10 @@ ${textToProcess}`;
         // PP-OCRv6 独立维护本处理器；百度、看典和 PaddleOCR-VL 各走自己的逻辑。
         function correctInterlinearPpOcrV6GeometryOcrResult(payload, engineLabel) {
             if (!payload || !Array.isArray(payload.results)) return payload;
+            if (/PaddleOCR-Mix/i.test(String(engineLabel || ''))) {
+                __mikeJiazhuDiag(' PaddleOCR-Mix不支持夹注后处理，保留原文', {engine: String(engineLabel || ''), boxes: payload.results.length});
+                return payload;
+            }
             var interlinearOptions = getInterlinearPostprocessOptions();
             if (!interlinearOptions.enablePostprocess) { __mikeJiazhuDiag(' 后处理开关关闭，原样返回', {engine: String(engineLabel||''), boxes: (payload.results||[]).length}); return payload; }
             var geometryResults = payload.results;
@@ -18181,6 +19077,100 @@ ${textToProcess}`;
 ;
 
         // --- Paddle OCR Helpers ---
+
+        // ---- Paddle Token 自愈 ----
+        // 同一个 AI Studio 账号的 Token 可能在多个 paddle_* 槽位里各存一份。旧版本
+        // （PP-StructureV3 时代）留下的槽位常常是已失效的 Token：桌面版本地配置就
+        // 出现过 VL 槽位存着旧值——设置面板显示它、提交必然 401，而网页版没有这份
+        // 残留、一切正常。这里收集全部候选 Token，在 401 后逐个重试，成功后把有效
+        // 值写回 VL 家族槽位，免得用户反复手动清配置。
+        function readOcrConfigSnapshot() {
+            try {
+                if (typeof sGet !== 'function' || typeof CONFIG_KEY !== 'string') return null;
+                var raw = sGet(CONFIG_KEY);
+                return raw ? JSON.parse(raw) : {};
+            } catch (e) {
+                return null;
+            }
+        }
+
+        function collectPaddleTokenCandidates(currentToken, ocrConfig) {
+            var cfg = readOcrConfigSnapshot() || {};
+            var seen = Object.create(null);
+            var list = [];
+            var push = function (value) {
+                var token = String(value == null ? '' : value).trim();
+                if (!token || token === currentToken || seen[token]) return;
+                seen[token] = 1;
+                list.push(token);
+            };
+            // 优先级：当前默认配置 → 传入的 OCR 配置 → 其他 paddle_* 槽位。
+            if (cfg.ocr && cfg.ocr.provider === 'paddle') push(cfg.ocr.key);
+            if (ocrConfig) push(ocrConfig.key);
+            Object.keys(cfg.ocrConfigs || {}).forEach(function (key) {
+                if (key.indexOf('paddle') !== 0) return;
+                push(cfg.ocrConfigs[key] && cfg.ocrConfigs[key].key);
+            });
+            return list;
+        }
+
+        function persistPaddleToken(token, version, apiUrl) {
+            try {
+                if (typeof sGet !== 'function' || typeof sSet !== 'function' || typeof CONFIG_KEY !== 'string') return;
+                var raw = sGet(CONFIG_KEY);
+                var cfg = raw ? JSON.parse(raw) : {};
+                if (!cfg.ocrConfigs) cfg.ocrConfigs = {};
+                var activeKey = (typeof paddleConfigKeyFor === 'function')
+                    ? paddleConfigKeyFor(version) : ('paddle_' + version);
+                // VL1.6 / VL1.8 / Mix 共用同一份鉴权，统一写入正式配置槽。
+                var targets = ['paddle_PaddleOCR-VL-1.6', 'paddle_PaddleOCR-VL-1.8'];
+                if (targets.indexOf(activeKey) < 0) targets.push(activeKey);
+                targets.forEach(function (key) {
+                    var slot = cfg.ocrConfigs[key];
+                    // 不凭空造配置：只更新已存在的槽位，以及当前引擎对应的槽位。
+                    if (!slot && key !== activeKey) return;
+                    cfg.ocrConfigs[key] = Object.assign({}, slot || {}, {
+                        provider: 'paddle',
+                        version: (slot && slot.version) || version,
+                        model: (slot && slot.model) || version,
+                        key: token,
+                        url: (slot && slot.url) || apiUrl || ''
+                    });
+                });
+                if (cfg.ocr && cfg.ocr.provider === 'paddle') cfg.ocr.key = token;
+                sSet(CONFIG_KEY, JSON.stringify(cfg));
+                try { window.dispatchEvent(new CustomEvent('mike-ocr-config-updated')); } catch (_) {}
+                console.log('[PaddleOCR V2] 已把有效 Token 写回配置（VL 家族统一）:', token.substring(0, 8) + '...');
+            } catch (e) {
+                console.warn('[PaddleOCR V2] 写回 Token 失败:', e && e.message);
+            }
+        }
+
+        async function callPaddleV2WithTokenFailover(imageData, token, apiUrl, version, corsProxy, ocrConfig, requestOptions) {
+            try {
+                return await callPaddleOcrV2(imageData, token, apiUrl, version, corsProxy, requestOptions);
+            } catch (error) {
+                var message = String((error && error.message) || '');
+                if (!/HTTP\s*401/.test(message)) throw error;
+                var candidates = collectPaddleTokenCandidates(token, ocrConfig);
+                if (!candidates.length) throw error;
+                console.warn('[PaddleOCR V2] 当前 Token 被服务端拒绝（401），开始尝试配置中的其他 Token，候选 ' + candidates.length + ' 个');
+                for (var i = 0; i < candidates.length; i++) {
+                    updateOcrProgress(18, '当前 Token 已失效，正在尝试设置里的其他 Token...');
+                    try {
+                        var result = await callPaddleOcrV2(imageData, candidates[i], apiUrl, version, corsProxy, requestOptions);
+                        persistPaddleToken(candidates[i], version, apiUrl);
+                        return result;
+                    } catch (retryError) {
+                        var retryMessage = String((retryError && retryError.message) || '');
+                        if (!/HTTP\s*401/.test(retryMessage)) throw retryError;
+                        console.warn('[PaddleOCR V2] 候选 Token ' + candidates[i].slice(0, 8) + '... 同样被拒绝，继续尝试');
+                    }
+                }
+                throw error;
+            }
+        }
+
         async function callPaddleOcr(imageData, token, apiUrl, version, ocrConfig) {
             // 本地 PP-OCRv6 不依赖 CORS 代理配置，始终直连本机 OCR 服务。
             const corsProxy = getManagedCorsProxyBase();
@@ -18243,14 +19233,17 @@ ${textToProcess}`;
                     // 逐字 word box 宽高参差会把全局阈值带偏，列末单字被误判成夹注。
                     // 若夹注后处理开关关闭，函数会原样返回 payload，此时必须保留服务端原始
                     // 逐字框，否则高亮会退化成行级框。
-                    if (isLocalPpOcrV6 && Array.isArray(result.rawResults) && result.rawResults.length) {
+                    var preservePpOcrV6Blocks = isLocalPpOcrV6
+                        && !!(ocrConfig && ocrConfig.preservePpOcrV6Blocks);
+                    if (isLocalPpOcrV6 && !preservePpOcrV6Blocks
+                        && Array.isArray(result.rawResults) && result.rawResults.length) {
                         var _geoOpts = (typeof getInterlinearPostprocessOptions === 'function')
                             ? getInterlinearPostprocessOptions() : null;
                         if (!_geoOpts || _geoOpts.enablePostprocess !== false) {
                             localPaddleResult.results = result.rawResults;
                         }
                     }
-                    return isLocalPpOcrV6
+                    return isLocalPpOcrV6 && !preservePpOcrV6Blocks
                         ? correctInterlinearPpOcrV6GeometryOcrResult(localPaddleResult, 'PP-OCRv6 本地')
                         : localPaddleResult;
                 } catch (e) {
@@ -18277,12 +19270,132 @@ ${textToProcess}`;
                 throw new Error('PP-OCRv6 (本地) 需要启动本地 OCR 服务 http://localhost:8082');
             }
 
+            if (version === 'PaddleOCR-Mix') {
+                await frontLog('[PaddleOCR-Mix] 已进入 Mix 专用调用分支，VL1.8 负责文字，V6 负责坐标');
+                var mixUrl = apiUrl && apiUrl.includes('/api/v2/ocr/jobs')
+                    ? apiUrl : 'https://paddleocr.aistudio-app.com/api/v2/ocr/jobs';
+                updateOcrProgress(8, '正在并行调用 VL1.8 文字与本机 PP-OCRv6 坐标...');
+                // 优先使用本机 V6 坐标，避免托管服务排队时悄悄退回 VL 行框。
+                // Mix 仍以 VL1.8 的文本为准；本机 V6 不可用时再尝试在线 V6。
+                var mixLocalConfig = Object.assign({}, ocrConfig || {}, {
+                    interlinearRefine: false,
+                    // Mix must retain the worker's word-level position_blocks. The
+                    // standalone V6 geometry reordering expands line blocks into
+                    // character boxes; feeding those back into a line matcher
+                    // causes one character box to be selected and split repeatedly.
+                    preservePpOcrV6Blocks: true
+                });
+                var mixJobs = await Promise.allSettled([
+                    callPaddleV2WithTokenFailover(imageData, token, mixUrl, 'PaddleOCR-VL-1.8', corsProxy, ocrConfig),
+                    callPaddleOcr(imageData, token, '', 'PP-OCRv6 (本地)', mixLocalConfig)
+                ]);
+                var mixVl = mixJobs[0], mixLocalV6 = mixJobs[1];
+                if (mixVl.status !== 'fulfilled') throw mixVl.reason;
+                if (mixLocalV6.status === 'rejected' && mixLocalV6.reason && mixLocalV6.reason.name === 'AbortError') {
+                    throw mixLocalV6.reason;
+                }
+
+                var mixV6Result = null;
+                var mixV6Source = '';
+                var mixLocalError = '';
+                var mixRemoteError = '';
+                if (mixLocalV6.status === 'fulfilled'
+                    && mixLocalV6.value
+                    && Array.isArray(mixLocalV6.value.results)
+                    && mixLocalV6.value.results.length) {
+                    mixV6Result = mixLocalV6.value;
+                    mixV6Source = '本机 PP-OCRv6';
+                } else {
+                    mixLocalError = mixLocalV6.status === 'rejected'
+                        ? String(mixLocalV6.reason && mixLocalV6.reason.message || mixLocalV6.reason || '本机V6失败')
+                        : '本机 PP-OCRv6 未返回坐标';
+                    await frontLog('[PaddleOCR-Mix] ' + mixLocalError + '；改用在线 PP-OCRv6 坐标');
+                    updateOcrProgress(55, '本机 V6 不可用，正在尝试在线 PP-OCRv6 坐标...');
+                    try {
+                        // 队列已满时不重复等待；本机推理已经优先尝试过。
+                        await frontLog('[PaddleOCR-Mix] 在线 PP-OCRv6 坐标请求开始');
+                        mixV6Result = await callPaddleV2WithTokenFailover(
+                            imageData, token, mixUrl, 'PP-OCRv6', corsProxy, ocrConfig,
+                            { optionalPayload: { returnWordBox: true }, queueRetries: 0 }
+                        );
+                        if (!mixV6Result || !Array.isArray(mixV6Result.results) || !mixV6Result.results.length) {
+                            throw new Error('在线 PP-OCRv6 未返回可用坐标');
+                        }
+                        mixV6Source = '在线 PP-OCRv6';
+                    } catch (mixRemoteFailure) {
+                        if (mixRemoteFailure && mixRemoteFailure.name === 'AbortError') throw mixRemoteFailure;
+                        mixRemoteError = String(mixRemoteFailure && mixRemoteFailure.message || mixRemoteFailure || '在线V6失败');
+                        var queueFull = /10010|排队已满|队列.*已满/i.test(mixRemoteError);
+                        if (!queueFull && /400|422|optionalPayload|optional payload|returnWordBox|参数|字段/i.test(mixRemoteError)) {
+                            await frontLog('[PaddleOCR-Mix] 在线V6不接受逐字框参数，移除参数后重试一次');
+                            try {
+                                mixV6Result = await callPaddleV2WithTokenFailover(
+                                    imageData, token, mixUrl, 'PP-OCRv6', corsProxy, ocrConfig,
+                                    { queueRetries: 0 }
+                                );
+                                if (!mixV6Result || !Array.isArray(mixV6Result.results) || !mixV6Result.results.length) {
+                                    throw new Error('在线 PP-OCRv6 未返回可用坐标');
+                                }
+                                mixV6Source = '在线 PP-OCRv6';
+                                mixRemoteError = '';
+                            } catch (mixPlainFailure) {
+                                if (mixPlainFailure && mixPlainFailure.name === 'AbortError') throw mixPlainFailure;
+                                mixRemoteError = String(mixPlainFailure && mixPlainFailure.message || mixPlainFailure || '在线V6失败');
+                            }
+                        }
+                    }
+                }
+
+                if (!mixV6Result) {
+                    var mixFallbackWarning = '本机与在线 PP-OCRv6 坐标均不可用，已回退到 VL1.8 行框；逐字坐标为估算值。';
+                    var mixFallbackRows = Array.isArray(mixVl.value.results) && mixVl.value.results.length
+                        ? mixVl.value.results
+                        : (Array.isArray(mixVl.value.rawResults) ? mixVl.value.rawResults : []);
+                    var mixFallbackTextRows = mixFallbackRows.filter(function(item) {
+                        return item && String(item.text || '').trim();
+                    });
+                    var mixFallbackRowsWithCoordinates = mixFallbackTextRows.filter(function(item) {
+                        var loc = item.location || item.box || item.bbox;
+                        if (Array.isArray(loc)) {
+                            if (loc.length >= 4 && !Array.isArray(loc[0])) {
+                                return [loc[0], loc[1], loc[2], loc[3]].every(function(value) { return Number.isFinite(Number(value)); });
+                            }
+                            return loc.length >= 2 && Array.isArray(loc[0]);
+                        }
+                        if (!loc || typeof loc !== 'object') return false;
+                        var left = Number(loc.left !== undefined ? loc.left : loc.x);
+                        var top = Number(loc.top !== undefined ? loc.top : loc.y);
+                        var width = Number(loc.width);
+                        var height = Number(loc.height);
+                        if (!(width > 0) && Number.isFinite(Number(loc.right))) width = Number(loc.right) - left;
+                        if (!(height > 0) && Number.isFinite(Number(loc.bottom))) height = Number(loc.bottom) - top;
+                        return [left, top, width, height].every(Number.isFinite) && width > 0 && height > 0;
+                    }).length;
+                    var mixFallbackResult = Object.assign({}, mixVl.value, {
+                        results: mixFallbackRows,
+                        warning: mixFallbackWarning + (mixRemoteError ? ' ' + mixRemoteError.substring(0, 140) : '')
+                    });
+                    await frontLog('[PaddleOCR-Mix] ' + mixFallbackWarning
+                        + ' 行框坐标=' + mixFallbackRowsWithCoordinates + '/' + mixFallbackTextRows.length
+                        + '；本机=' + mixLocalError + '；在线=' + mixRemoteError);
+                    return mixFallbackResult;
+                }
+
+                var mixMerged = mergePaddleMixResults(mixVl.value, mixV6Result);
+                await frontLog('[PaddleOCR-Mix] 坐标源=' + mixV6Source
+                    + ' VL行数=' + (Array.isArray(mixVl.value.results) ? mixVl.value.results.length : 0)
+                    + ' V6坐标项=' + mixV6Result.results.length
+                    + ' 输出框数=' + (Array.isArray(mixMerged.results) ? mixMerged.results.length : 0)
+                    + (mixMerged.warning ? '；' + mixMerged.warning : ''));
+                return mixMerged;
+            }
+
             // 检测 V2 API (job-based) — 路由到专用函数
-            var isV2Model = isPaddleVlFamilyModel(version) || version === 'PP-OCRv6';
+            var isV2Model = isPaddleVlFamilyModel(version) || version === 'PP-OCRv6' || version === 'PaddleOCR-Mix';
             if ((apiUrl && apiUrl.includes('/api/v2/ocr/jobs')) || isV2Model) {
                 var v2Url = apiUrl && apiUrl.includes('/api/v2/ocr/jobs') ? apiUrl : 'https://paddleocr.aistudio-app.com/api/v2/ocr/jobs';
-                // V2优先走代理（避免浏览器CORS拦截）
-                var v2Result = await callPaddleOcrV2(imageData, token, v2Url, version, corsProxy);
+                // V2优先走代理（避免浏览器CORS拦截）；401 时自动换用配置里的其他 Token。
+                var v2Result = await callPaddleV2WithTokenFailover(imageData, token, v2Url, version, corsProxy, ocrConfig);
                 return version === 'PP-OCRv6'
                     ? correctInterlinearPpOcrV6GeometryOcrResult(v2Result, 'PP-OCRv6')
                     : v2Result;
@@ -18550,6 +19663,7 @@ ${textToProcess}`;
             const sources = [];
             if (res && Array.isArray(res.ocrResults)) res.ocrResults.forEach(o => { if (o && o.prunedResult) sources.push(o.prunedResult); });
             if (res && res.prunedResult) sources.push(res.prunedResult);
+            if (res && Array.isArray(res.layoutParsingResults)) res.layoutParsingResults.forEach(o => { if (o && o.prunedResult) sources.push(o.prunedResult); });
             sources.forEach(pr => {
                 const texts = Array.isArray(pr.rec_texts) ? pr.rec_texts : [];
                 const boxes = Array.isArray(pr.rec_polys) ? pr.rec_polys : (Array.isArray(pr.dt_polys) ? pr.dt_polys : (Array.isArray(pr.rec_boxes) ? pr.rec_boxes : []));
@@ -18598,12 +19712,220 @@ ${textToProcess}`;
             });
             return sortPpOcrV2FineItems(items);
         }
+
+        // 有些 PP-OCRv6 服务会同时返回 text_word / text_word_boxes；优先保留真实字框。
+        function collectPpV2WordBoxResults(res) {
+            const items = [], seen = new Set(), sources = [];
+            if (!res) return items;
+            if (Array.isArray(res.ocrResults)) res.ocrResults.forEach(o => { if (o && o.prunedResult) sources.push(o.prunedResult); });
+            if (res.prunedResult) sources.push(res.prunedResult);
+            if (Array.isArray(res.layoutParsingResults)) res.layoutParsingResults.forEach(o => { if (o && o.prunedResult) sources.push(o.prunedResult); });
+            if (res.text_word || res.text_word_boxes) sources.push(res);
+            sources.forEach(pr => {
+                const words = pr.text_word, boxes = pr.text_word_boxes;
+                function visit(wordValue, boxValue) {
+                    if (typeof wordValue === 'string' && boxValue != null) {
+                        const word = Array.from(wordValue.trim());
+                        const location = ppOcrV2Box(boxValue);
+                        if (!word.length || !location) return;
+                        const vertical = location.height > location.width * 1.05;
+                        word.forEach((character, index) => {
+                            const charLocation = Object.assign({}, location, {
+                                source: word.length > 1 ? 'paddle_v6_word_split' : 'paddle_v6_word_box'
+                            });
+                            if (word.length > 1) {
+                                if (vertical) {
+                                    const part = location.height / word.length;
+                                    charLocation.top = location.top + part * index;
+                                    charLocation.height = part;
+                                } else {
+                                    const part = location.width / word.length;
+                                    charLocation.left = location.left + part * index;
+                                    charLocation.width = part;
+                                }
+                            }
+                            const key = character + '|' + charLocation.left + '|' + charLocation.top;
+                            if (seen.has(key)) return;
+                            seen.add(key);
+                            items.push({ text: character, location: charLocation });
+                        });
+                        return;
+                    }
+                    if (!Array.isArray(wordValue) || !Array.isArray(boxValue)) return;
+                    if (wordValue.length === boxValue.length && wordValue.every(value => typeof value === 'string')) {
+                        wordValue.forEach((word, index) => visit(word, boxValue[index]));
+                        return;
+                    }
+                    for (let index = 0; index < Math.min(wordValue.length, boxValue.length); index++) {
+                        visit(wordValue[index], boxValue[index]);
+                    }
+                }
+                visit(words, boxes);
+            });
+            return sortPpOcrV2FineItems(items);
+        }
+
+        function splitPaddleMixBox(location, count, vertical, source) {
+            const chars = Math.max(0, Number(count) || 0), parts = [];
+            if (!location || !chars) return parts;
+            for (let index = 0; index < chars; index++) {
+                const box = Object.assign({}, location, { source: source || 'paddle_mix_v6_split' });
+                if (vertical) {
+                    const part = location.height / chars;
+                    box.top = location.top + part * index;
+                    box.height = part;
+                } else {
+                    const part = location.width / chars;
+                    box.left = location.left + part * index;
+                    box.width = part;
+                }
+                parts.push(box);
+            }
+            return parts;
+        }
+
+        function mergePaddleMixResults(vlResult, v6Result) {
+            const vlRows = (vlResult && Array.isArray(vlResult.results) ? vlResult.results : [])
+                .filter(item => item && item.location && String(item.text || '').trim());
+            const v6Items = (v6Result && Array.isArray(v6Result.results) ? v6Result.results : [])
+                .filter(item => item && item.location && String(item.text || '').trim());
+            if (!vlRows.length) return Object.assign({}, vlResult || {}, { results: [] });
+            if (!v6Items.length) return Object.assign({}, vlResult, {
+                results: vlRows,
+                warning: 'PP-OCRv6 未返回坐标，当前保留 VL1.8 行框。'
+            });
+            const vertical = (vlResult.textOrientation || v6Result.textOrientation) === 'vertical'
+                || vlRows.filter(item => item.location.height > item.location.width * 1.05).length >= Math.max(1, Math.ceil(vlRows.length * 0.45));
+            const hasWordBoxes = v6Items.some(item => {
+                const source = String(item.location.source || '');
+                return source.indexOf('paddle_v6_word') === 0 || source === 'ppocr_v6_local_word';
+            });
+            const groups = vlRows.map(() => []);
+            let usedApproximateBoxes = !hasWordBoxes || v6Items.some(item => {
+                const source = String(item.location.source || '');
+                const characterCount = Array.from(String(item.text || '').replace(/\s/g, '')).length;
+                return source === 'paddle_v6_word_split'
+                    || ((source === 'ppocr_v6_local_word' || source === 'ppocr_v6_local')
+                        && characterCount > 1);
+            });
+            const rowCenter = box => ({ x: box.left + box.width / 2, y: box.top + box.height / 2 });
+            const score = (a, b) => {
+                const ac = rowCenter(a), bc = rowCenter(b);
+                const scale = Math.max(1, Math.sqrt(Math.max(a.width * a.height, b.width * b.height)));
+                const distance = Math.hypot(ac.x - bc.x, ac.y - bc.y) / scale;
+                const size = Math.abs(Math.log(Math.max(1, a.width) / Math.max(1, b.width)))
+                    + Math.abs(Math.log(Math.max(1, a.height) / Math.max(1, b.height)));
+                return distance + size * 0.2;
+            };
+            const readingAxisOverlap = (row, item) => {
+                const startA = vertical ? row.left : row.top;
+                const endA = startA + (vertical ? row.width : row.height);
+                const startB = vertical ? item.left : item.top;
+                const endB = startB + (vertical ? item.width : item.height);
+                const overlap = Math.max(0, Math.min(endA, endB) - Math.max(startA, startB));
+                return overlap / Math.max(1, Math.min(endA - startA, endB - startB));
+            };
+            if (hasWordBoxes) {
+                v6Items.forEach(item => {
+                    const candidates = vlRows.map((row, index) => ({
+                        index,
+                        overlap: readingAxisOverlap(row.location, item.location),
+                        score: score(row.location, item.location)
+                    })).filter(candidate => candidate.overlap >= 0.20)
+                        .sort((a, b) => b.overlap - a.overlap || a.score - b.score);
+                    if (!candidates.length) return;
+                    groups[candidates[0].index].push(item);
+                });
+            } else {
+                const unused = new Set(v6Items.map((_, index) => index));
+                vlRows.forEach((row, rowIndex) => {
+                    const candidates = Array.from(unused).map(index => ({
+                        index,
+                        overlap: readingAxisOverlap(row.location, v6Items[index].location),
+                        score: score(row.location, v6Items[index].location)
+                    })).filter(candidate => candidate.overlap >= 0.20)
+                        .sort((a, b) => b.overlap - a.overlap || a.score - b.score);
+                    if (candidates.length) {
+                        groups[rowIndex].push(v6Items[candidates[0].index]);
+                        unused.delete(candidates[0].index);
+                    }
+                });
+            }
+            const charResults = [];
+            vlRows.forEach((row, rowIndex) => {
+                const targetChars = Array.from(String(row.text || '')).filter(character => !/\s/.test(character));
+                if (!targetChars.length) return;
+                const anchors = groups[rowIndex].slice().sort((a, b) => vertical
+                    ? (a.location.top - b.location.top)
+                    : (a.location.left - b.location.left));
+                const fallbackBox = anchors.length && !hasWordBoxes ? anchors[0].location : row.location;
+                const fallback = splitPaddleMixBox(fallbackBox, targetChars.length,
+                    vertical || fallbackBox.height > fallbackBox.width * 1.05,
+                    hasWordBoxes ? 'paddle_mix_vl_fallback' : (anchors.length ? 'paddle_mix_v6_split' : 'paddle_mix_vl_fallback'));
+                let mapped = null;
+                if (hasWordBoxes && anchors.length) {
+                    const sourceChars = [];
+                    anchors.forEach(item => {
+                        const chars = Array.from(String(item.text || '')).filter(character => !/\s/.test(character));
+                        if (!chars.length) return;
+                        const boxes = splitPaddleMixBox(item.location, chars.length,
+                            vertical || item.location.height > item.location.width * 1.05, 'paddle_mix_v6_word_box');
+                        chars.forEach((character, index) => sourceChars.push({ text: character, location: boxes[index] }));
+                    });
+                    const rows = Array.from({ length: targetChars.length + 1 }, () => new Uint16Array(sourceChars.length + 1));
+                    for (let i = targetChars.length - 1; i >= 0; i--) {
+                        for (let j = sourceChars.length - 1; j >= 0; j--) {
+                            rows[i][j] = targetChars[i] === sourceChars[j].text
+                                ? rows[i + 1][j + 1] + 1
+                                : Math.max(rows[i + 1][j], rows[i][j + 1]);
+                        }
+                    }
+                    mapped = new Array(targetChars.length);
+                    let i = 0, j = 0;
+                    while (i < targetChars.length && j < sourceChars.length) {
+                        if (targetChars[i] === sourceChars[j].text) {
+                            mapped[i] = sourceChars[j].location; i++; j++;
+                        } else if (rows[i + 1][j] >= rows[i][j + 1]) i++;
+                        else j++;
+                    }
+                    if (mapped.some(location => !location)) usedApproximateBoxes = true;
+                }
+                targetChars.forEach((character, index) => {
+                    const hasMappedLocation = Boolean(mapped && mapped[index]);
+                    const location = hasMappedLocation ? mapped[index] : fallback[index];
+                    // V6 未匹配到的字符使用 VL 行框按字符数切分补齐；
+                    // 结果提示会标明这些坐标属于估算框。
+                    if (location) {
+                        if (!hasMappedLocation) usedApproximateBoxes = true;
+                        charResults.push({ text: character, location: Object.assign({}, location) });
+                    }
+                });
+            });
+            return Object.assign({}, vlResult, {
+                results: charResults.length ? charResults : vlRows,
+                coordinateSize: (v6Result && v6Result.coordinateSize) || (vlResult && vlResult.coordinateSize),
+                textOrientation: vertical ? 'vertical' : (vlResult.textOrientation || v6Result.textOrientation || 'horizontal'),
+                warning: charResults.length ? (usedApproximateBoxes ? '部分逐字框由行坐标按字符数切分。' : '') : '逐字坐标合并失败，当前保留 VL1.8 行框。'
+            });
+        }
 ;
 
+        // 前端诊断信标：把 OCR 流程关键决策写入运行日志（mike_ocr.log 的 [front] 行）。
+        async function frontLog(msg) {
+            try {
+                await fetch('/api/frontend-log', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ m: String(msg).substring(0, 480) })
+                });
+            } catch (_) { /* 日志通道不可用时静默 */ }
+        }
+;
 
         // --- Paddle OCR V2 (Job-based API) ---
-        async function callPaddleOcrV2(imageData, token, apiUrl, modelName, corsProxy) {
+        async function callPaddleOcrV2(imageData, token, apiUrl, modelName, corsProxy, requestOptions) {
             try {
+                frontLog('V2 提交: model=' + modelName + ' image=' + (imageData ? imageData.length : 0) + 'B api=' + apiUrl);
                 updateOcrProgress(5, `正在提交 ${modelName} 任务...`);
                 console.log(`[PaddleOCR V2] 正在调用 ${modelName}, API: ${apiUrl}`);
                 console.log(`[PaddleOCR V2] imageData 长度: ${imageData ? imageData.length : 0}, 前80字符: ${imageData ? imageData.substring(0, 80) : 'null'}`);
@@ -18622,6 +19944,29 @@ ${textToProcess}`;
                         controller.abort();
                     }, 75000);
                     try {
+                        // 桌面版刚启动时 8082 代理可能仍在启动，先等它接受连接，
+                        // 避免首次提交在代理未就绪时立即落到浏览器跨域直连。
+                        if (stage === '任务提交' && corsProxy !== false && !isRemoteWebDeployment()) {
+                            if (!window.__mikePaddleProxyStartupCheck) {
+                                window.__mikePaddleProxyStartupCheck = (async () => {
+                                    const deadline = Date.now() + 6000;
+                                    while (Date.now() < deadline) {
+                                        const probeController = new AbortController();
+                                        const probeTimeout = setTimeout(() => probeController.abort(), 800);
+                                        try {
+                                            const probe = await fetch('http://127.0.0.1:8082/health', {
+                                                cache: 'no-store', signal: probeController.signal
+                                            });
+                                            if (probe.ok) return true;
+                                        } catch (_) { /* 运行时尚未监听 */ }
+                                        finally { clearTimeout(probeTimeout); }
+                                        await new Promise(resolve => setTimeout(resolve, 300));
+                                    }
+                                    return false;
+                                })();
+                            }
+                            await window.__mikePaddleProxyStartupCheck;
+                        }
                         return await smartFetch(url, Object.assign({}, options || {}, { signal: controller.signal }), corsProxy || 'auto');
                     } catch (error) {
                         if (timedOut) throw new Error(`Paddle OCR ${stage}请求超过75秒仍未响应；请检查网络或稍后重试。`);
@@ -18691,7 +20036,8 @@ ${textToProcess}`;
                 }
 
                 let jobResponse = null;
-                const maxQueueRetries = 3;
+                const queueRetriesOverride = requestOptions && requestOptions.queueRetries;
+                const maxQueueRetries = Number.isInteger(queueRetriesOverride) ? Math.max(0, queueRetriesOverride) : 3;
                 for (let submitAttempt = 0; submitAttempt <= maxQueueRetries; submitAttempt++) {
                     const formData = new FormData();
                     formData.append('file', blob, 'image.' + imageExt);
@@ -18699,7 +20045,10 @@ ${textToProcess}`;
                     // 古籍 OCR 不需要自动旋转/矫正；关闭这些预处理与批量 OCR
                     // 的在线 Paddle 请求保持一致，减少额外推理耗时。
                     // VL 行级坐标模式：关闭版面检测并指定 promptLabel=spotting。
-                    formData.append('optionalPayload', JSON.stringify(paddleV2OptionalPayloadFor(modelName)));
+                    formData.append('optionalPayload', JSON.stringify(Object.assign(
+                        {}, paddleV2OptionalPayloadFor(modelName),
+                        requestOptions && requestOptions.optionalPayload || {}
+                    )));
 
                     updateOcrProgress(15, submitAttempt === 0
                         ? '正在提交识别任务...'
@@ -18799,6 +20148,7 @@ ${textToProcess}`;
                 if (!jsonlUrl) throw new Error('Paddle OCR 任务等待超过 10 分钟仍未完成，请检查 Paddle 服务状态后重试。');
 
                 updateOcrProgress(75, '正在下载识别结果...');
+                frontLog('V2 任务完成, 开始下载结果');
                 const jsonlResponse = await fetchPaddleRequest(jsonlUrl, {}, '结果下载');
                 if (!jsonlResponse.ok) throw new Error(`Paddle OCR 结果下载失败：HTTP ${jsonlResponse.status}`);
                 const jsonlText = await jsonlResponse.text();
@@ -18823,7 +20173,10 @@ ${textToProcess}`;
                             continue;
                         }
                         let ppV2PageFineResults = [];
+                        let ppV2PageLineItems = null;
+                        let ppV2PageTextOverride = null;
                         const useSpottingCoords = isPaddleVlSpottingModel(modelName);
+                        frontLog('V2 解析: model=' + modelName + ' spotting=' + useSpottingCoords + ' jsonl行=' + lines.length + ' layout数=' + ((result.layoutParsingResults || []).length));
                         if (useSpottingCoords) {
                             for (const res of (result.layoutParsingResults || [])) {
                                 const p = res.prunedResult || {};
@@ -18832,15 +20185,19 @@ ${textToProcess}`;
                                 ppV2PageFineResults.push(...collectPpV2SpottingResults(res));
                             }
                             if (ppV2PageFineResults.length) ppV2PageFineResults = sortPpOcrV2FineItems(ppV2PageFineResults);
+                            frontLog('V2 行框: model=' + modelName + ' spotting 行数=' + ppV2PageFineResults.length + '；不触发逐字二次识别');
                         } else if (modelName === 'PP-OCRv6') {
-                            ppV2PageFineResults = collectPpOcrV2FineResults(result);
+                            const ppV2Rows = collectPpOcrV2FineResults(result);
+                            const ppV2Words = collectPpV2WordBoxResults(result);
+                            ppV2PageFineResults = ppV2Words.length ? ppV2Words : ppV2Rows;
+                            if (ppV2Words.length) ppV2PageTextOverride = ppV2Rows.map(item => item.text).join('\n');
                         }
                         if (ppV2PageFineResults.length > 0) {
-                            const ppV2PageText = ppV2PageFineResults.map(item => item.text).join('\n');
+                            const ppV2PageText = ppV2PageTextOverride || (ppV2PageLineItems || ppV2PageFineResults).map(item => item.text).join('\n');
                             text += (text ? '\n\n' : '') + ppV2PageText;
                             results.push(...ppV2PageFineResults);
                             _hasBlockResults = true;
-                            console.log('[PaddleOCR V2] 行级精细坐标:', ppV2PageFineResults.length, useSpottingCoords ? '(Spotting)' : '(PP-OCRv6)');
+                            console.log('[PaddleOCR V2] 坐标结果:', ppV2PageFineResults.length, useSpottingCoords ? '(VL行级 Spotting)' : '(PP-OCRv6)');
                             continue;
                         }
                         if (!result.layoutParsingResults) {
@@ -18860,13 +20217,15 @@ ${textToProcess}`;
                                 console.log(`[PaddleOCR V2]   ${k} (${t}): ${preview}`);
                             });
                             let chunkText = null;
-                            const ppV2FineResults = modelName === 'PP-OCRv6' ? collectPpOcrV2FineResults(res) : [];
+                            const ppV2Rows = modelName === 'PP-OCRv6' ? collectPpOcrV2FineResults(res) : [];
+                            const ppV2Words = modelName === 'PP-OCRv6' ? collectPpV2WordBoxResults(res) : [];
+                            const ppV2FineResults = ppV2Words.length ? ppV2Words : ppV2Rows;
                             const usePpV2FineCoords = ppV2FineResults.length > 0;
                             if (usePpV2FineCoords) {
-                                chunkText = ppV2FineResults.map(item => item.text).join('\n');
+                                chunkText = ppV2Words.length ? ppV2Rows.map(item => item.text).join('\n') : ppV2FineResults.map(item => item.text).join('\n');
                                 results.push(...ppV2FineResults);
                                 _hasBlockResults = true;
-                                console.log('[PaddleOCR V2] PP-OCRv6 使用 rec_texts+rec_polys/rec_boxes 精细坐标:', ppV2FineResults.length);
+                                console.log('[PaddleOCR V2] PP-OCRv6 坐标结果:', ppV2FineResults.length, ppV2Words.length ? '(text_word_boxes)' : '(rec_polys/rec_boxes)');
                             }
                             // 格式1: markdown.text (VL 文档解析)
                             if (!usePpV2FineCoords && res.markdown && res.markdown.text) {
@@ -21223,10 +22582,36 @@ ${textToProcess}`;
             if (event) event.stopPropagation();
             if (blockTopModelSelection('ai', !!(event && event.type === 'click'))) return;
             const options = document.getElementById('ocrAiModelOptions');
-            if (options) options.classList.toggle('hidden');
+            if (options) {
+                options.classList.toggle('hidden');
+                // 同步内联 display：只切 class 时，若之前有内联 none 残留，菜单会“打开了却看不见”
+                var opened = !options.classList.contains('hidden');
+                options.style.display = opened ? 'flex' : 'none';
+                if (opened && !options.children.length && typeof renderOcrAiModelEmptyHint === 'function') {
+                    renderOcrAiModelEmptyHint();
+                }
+            }
         }
 ;
 
+
+        // AI 引擎列表为空时给一条可点击的提示，避免下拉展开却是一条 2px 的空白
+        function renderOcrAiModelEmptyHint() {
+            var box = document.getElementById('ocrAiModelOptions');
+            if (!box || box.children.length) return;
+            var tip = document.createElement('div');
+            tip.className = 'ocr-dropdown-item';
+            tip.textContent = '未配置可用模型，点此打开系统配置';
+            tip.style.cssText = 'min-height:34px;display:flex;align-items:center;padding:0 10px;font-size:11px;color:#64748b;white-space:nowrap;cursor:pointer;';
+            tip.addEventListener('click', function(ev) {
+                if (ev) ev.stopPropagation();
+                box.classList.add('hidden');
+                box.style.display = 'none';
+                if (typeof showConfigModal === 'function') showConfigModal();
+            });
+            box.appendChild(tip);
+        }
+;
 
         // 选择模型 (OCR 工具 AI 引擎)
         function selectOcrAiModel(provider, modelName) {

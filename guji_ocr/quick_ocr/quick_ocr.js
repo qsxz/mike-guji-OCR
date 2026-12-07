@@ -89,6 +89,7 @@
     return node;
   }
   async function openHistoryModal() {
+    if (modal) { modal.remove(); modal = null; }
     if (typeof window.mikeOpenQuickOcrHistory !== 'function') {
       showToast('历史记录界面尚未加载', 'warning');
       return;
@@ -96,7 +97,7 @@
     return window.mikeOpenQuickOcrHistory(api());
   }
   async function openSettings(kind) {
-    if (!api() || !api().quick_settings) { showToast('请在V7.8桌面免安装版中使用此功能', 'warning'); return; }
+    if (!api() || !api().quick_settings) { showToast('请在V7.9桌面免安装版中使用此功能', 'warning'); return; }
     try {
       refreshModels();
       settings = await api().quick_settings();
@@ -266,13 +267,14 @@
       if (enabled.checked) validateEngine(selector.value);
       const proposed = JSON.parse(JSON.stringify(settings));
       proposed.screenshot = enabled.checked
-        ? {enabled: true, hotkey: hotkey.value, engine: selector.value, sound_enabled:soundEnabled.checked, sound_effect:effect.value, sound_volume:Number(volume.value)}
+        ? Object.assign({}, settings.screenshot, {enabled: true, hotkey: hotkey.value, engine: selector.value, sound_enabled:soundEnabled.checked, sound_effect:effect.value, sound_volume:Number(volume.value)})
         : Object.assign({}, settings.screenshot, {enabled: false});
       settings = await api().quick_save(proposed);
       showToast('截图OCR设置已保存', 'success');
       modal.remove();
     });
     button(actions, '打开截图OCR弹窗', async () => {
+      if (modal) { modal.remove(); modal = null; }
       try { await api().quick_open_result_window(); }
       catch (error) { showToast('打开截图OCR弹窗失败：' + errorText(error), 'error'); }
     });

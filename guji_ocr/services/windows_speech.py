@@ -2,9 +2,11 @@
 """Windows SAPI speech bridge used by the embedded WebView2 reader."""
 from __future__ import annotations
 
+import json
 import math
 import os
 from pathlib import Path
+import secrets
 import threading
 from collections import deque
 from typing import Any
@@ -14,6 +16,47 @@ from urllib.parse import urlsplit
 _LOGIN_WINDOW_LOCK = threading.RLock()
 _LOGIN_WINDOW = None
 DESKTOP_LOGIN_ENABLED = False
+CLOSE_TO_TRAY_DEFAULT = True
+
+
+def _desktop_prefs_path() -> Path:
+    base = os.environ.get("LOCALAPPDATA") or str(Path.home())
+    return Path(base) / "MikeOCR" / "desktop-prefs.json"
+
+
+def _load_desktop_prefs() -> dict[str, Any]:
+    try:
+        value = json.loads(_desktop_prefs_path().read_text(encoding="utf-8"))
+        return value if isinstance(value, dict) else {}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def load_close_to_tray() -> bool:
+    """关闭按钮行为：默认只缩到托盘，用户可在系统配置里取消。"""
+    value = _load_desktop_prefs().get("close_to_tray", CLOSE_TO_TRAY_DEFAULT)
+    return bool(value) if isinstance(value, bool) else CLOSE_TO_TRAY_DEFAULT
+
+
+def save_close_to_tray(enabled: bool) -> bool:
+    """Persist the 系统配置 choice. Returns the stored value.
+
+    Written by the reader page through the local HTTP bridge because the embedded
+    WebView's pywebview API is not always injected before the page scripts run.
+    """
+    value = bool(enabled)
+    path = _desktop_prefs_path()
+    try:
+        data = _load_desktop_prefs()
+        data["close_to_tray"] = value
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name(f"{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+        temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(temporary, path)
+    except OSError:
+        # Persisting the preference must never break the current session.
+        pass
+    return value
 
 
 class _LoginWindowApi:
@@ -78,6 +121,7 @@ class WindowsSpeechApi:
         self._main_window = None
         self._main_close_approved = False
         self._main_close_pending = False
+        self._close_to_tray = load_close_to_tray()
         try:
             from .cloud_auth_webview import start_auth_gateway, install_webview_auth_gate
             start_auth_gateway()
@@ -169,6 +213,23 @@ class WindowsSpeechApi:
         """Allow the reader's next native close request after the user cancels."""
         self._main_close_pending = False
         return True
+
+    @property
+    def close_to_tray_enabled(self) -> bool:
+        # Read the persisted value on demand: the reader page saves it through the
+        # local HTTP bridge, which cannot reach this instance directly.
+        return load_close_to_tray()
+
+    def set_close_to_tray(self, enabled: Any) -> dict[str, Any]:
+        """Save the 系统配置 option that decides what the window close button does.
+
+        True  → only hide the main window; double-click the tray icon to restore.
+        False → closing the window quits the app (running screenshot OCR still
+                keeps the process in the tray, matching the documented exception).
+        """
+        value = save_close_to_tray(bool(enabled))
+        self._close_to_tray = value
+        return {"ok": True, "closeToTray": value}
 
     def _ensure_synthesizer(self) -> Any:
         if os.name != "nt":

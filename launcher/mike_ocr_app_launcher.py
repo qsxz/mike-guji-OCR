@@ -764,13 +764,61 @@ class _OnlineOnlyOCRHandler(http.server.BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         return
 
-    def _cors(self):
+    def _send_cors_origin(self):
         origin = self.headers.get('Origin', '')
         if origin.startswith('http://127.0.0.1') or origin.startswith('http://localhost'):
             self.send_header('Access-Control-Allow-Origin', origin)
             self.send_header('Vary', 'Origin')
+
+    def _cors(self):
+        self._send_cors_origin()
         self.send_header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS')
         self.send_header('Access-Control-Allow-Headers', '*')
+
+    def _read_body(self):
+        length = int(self.headers.get('Content-Length', '0') or 0)
+        return self.rfile.read(length) if length > 0 else b''
+
+    # Local-only endpoints that do not need the Paddle sidecar. Without this the
+    # online-only service answered them with "proxy target must be an absolute
+    # HTTP(S) URL", and a large request body (whole PDF) made the browser report
+    # the useless "Failed to fetch".
+    _LOCAL_ENDPOINTS = {
+        ('POST', '/api/export-searchable-pdf'): '_handle_export_searchable_pdf',
+        ('POST', '/api/open-export-file'): '_handle_open_export_file',
+        ('POST', '/api/open-export-folder'): '_handle_open_export_folder',
+        ('POST', '/api/save-image'): '_handle_save_image',
+        ('POST', '/api/mike-app-downloads/v2'): '_handle_record_mike_app_download_v2',
+        ('POST', '/api/mike-app-downloads/open'): '_handle_open_mike_app_download',
+        ('GET', '/api/mike-app-downloads/v2'): '_handle_mike_app_downloads_v2',
+        ('GET', '/api/list-export-files'): '_handle_list_export_files',
+    }
+
+    def _delegate_local_endpoint(self, route):
+        """Run a reader endpoint that only needs PyMuPDF, reusing ocr_server."""
+        method_name = self._LOCAL_ENDPOINTS.get((self.command, route))
+        if not method_name:
+            return False
+        try:
+            from guji_ocr.services.ocr_server import OCRServer as _LocalHandler
+            handler = getattr(_LocalHandler, method_name)
+        except Exception as exc:  # pragma: no cover - defensive
+            self._send_json(500, {
+                'error': f'本地导出组件不可用：{type(exc).__name__}: {exc}',
+                'code': 'LOCAL_EXPORT_UNAVAILABLE',
+            })
+            return True
+        try:
+            handler(self)
+        except (BrokenPipeError, ConnectionResetError):
+            raise
+        except Exception as exc:  # pragma: no cover - defensive
+            base_launcher.log(f'[本地导出] {route} 执行失败：{type(exc).__name__}: {exc}')
+            try:
+                self._send_json(500, {'error': f'本地导出失败：{type(exc).__name__}: {exc}'})
+            except Exception:
+                pass
+        return True
 
     def _send_bytes(self, status, payload, content_type='text/plain; charset=utf-8'):
         payload = payload if isinstance(payload, bytes) else str(payload).encode('utf-8')
@@ -821,6 +869,8 @@ class _OnlineOnlyOCRHandler(http.server.BaseHTTPRequestHandler):
             self._online_runtime_log_history_session()
         elif route == '/api/runtime-logs/history/day':
             self._online_runtime_log_history_day()
+        elif self._delegate_local_endpoint(route):
+            return
         else:
             self._proxy('GET')
 
@@ -869,7 +919,16 @@ class _OnlineOnlyOCRHandler(http.server.BaseHTTPRequestHandler):
                   or (self.path[1:] if self.path.startswith('/') else ''))
         parsed = urlsplit(target)
         if parsed.scheme not in ('http', 'https') or not parsed.netloc or parsed.username or parsed.password:
-            self._send_json(400, {'error': 'proxy target must be an absolute HTTP(S) URL'})
+            # Drain the body before closing: replying early on a multi-megabyte
+            # upload makes the client see a reset ("Failed to fetch") instead of
+            # the explanatory error.
+            try:
+                if int(self.headers.get('Content-Length', '0') or 0) > 0:
+                    self._read_request_body()
+            except Exception:
+                pass
+            self._send_json(400, {'error': 'proxy target must be an absolute HTTP(S) URL',
+                                  'code': 'UNSUPPORTED_LOCAL_ENDPOINT'})
             return
         try:
             body = self._read_request_body()
@@ -1051,6 +1110,8 @@ class _OnlineOnlyOCRHandler(http.server.BaseHTTPRequestHandler):
         if route == '/upload':
             self._upload_mineru_file()
             return
+        if self._delegate_local_endpoint(route):
+            return
         self._proxy('POST')
 
     def do_PUT(self):
@@ -1191,6 +1252,16 @@ def _handoff_to_existing_reader(paths: list[str]) -> bool:
             url, paths=[path] if path else None
         )
         if not opened:
+            if message == "阅读器已退出，正在重新启动，请稍后再试。":
+                # The single-instance mutex can become visible before the
+                # primary reader has bound its HTTP port. Treat this as a
+                # startup/shutdown race and let the caller retry primary
+                # acquisition instead of blocking launch with a dialog.
+                base_launcher.log(
+                    "[SINGLE-INSTANCE] reader HTTP endpoint is not ready; "
+                    "retrying primary acquisition without a dialog"
+                )
+                return False
             _show_reader_notice(message or "无法打开新的阅读窗口。")
             return False
     return True
@@ -1304,8 +1375,18 @@ def _open_reader_window(url: str, on_loaded=None, host_mutex=None) -> None:
         def confirm_close_if_ocr_results_exist(*_args):
             if quick_service.exit_requested:
                 return True
-            if (quick_service.settings['screenshot']['enabled']
-                    or quick_service.jobs or quick_service.result_windows or quick_service.assistant_window):
+            # 截图OCR启用时始终最小化至托盘（用户可在系统配置里取消“关闭后最小化至托盘”，
+            # 但该设置对截图OCR常驻场景不生效）。
+            if quick_service.settings['screenshot']['enabled']:
+                main_window.hide()
+                return False
+            # 系统配置里勾选“关闭后最小化至托盘”（默认勾选）：关闭按钮只隐藏窗口。
+            if main_speech.close_to_tray_enabled:
+                main_window.hide()
+                return False
+            # 取消勾选时彻底退出；但正在跑的任务/已打开的结果窗口仍需常驻，
+            # 否则识别结果会随进程一起丢失。
+            if quick_service.jobs or quick_service.result_windows or quick_service.assistant_window:
                 main_window.hide()
                 return False
             if main_speech._main_close_approved:
@@ -1475,6 +1556,7 @@ def _open_reader_window(url: str, on_loaded=None, host_mutex=None) -> None:
                     on_loaded()
                 except Exception as exc:
                     base_launcher.log(f"[WINDOW] loaded callback failed: {exc}")
+
 
         # Publish before webview.start: the coordinator HTTP server is already
         # listening, so a second launch can hand off immediately during cold
@@ -1687,6 +1769,12 @@ def main() -> int:
         return 2
     PORT_HTTP = int(http_result["port"])
     base_launcher.PORT_HTTP = PORT_HTTP
+    # PLO is an optional sidecar. A source-only reader remains fully usable if
+    # its module directory is not distributed with this copy.
+    plo_available = base_launcher.optional_service_available("plocr", base_launcher._source_base_dir())
+    if plo_available:
+        for service_name, service_target in (("PLO UI", base_launcher.start_ui_gateway), ("PLO worker", base_launcher.start_plocr)):
+            threading.Thread(target=service_target, name="mike-" + service_name.lower().replace(" ", "-"), daemon=True).start()
     # Open the reader as soon as its lightweight HTTP page is available. The
     # optional Paddle sidecar can take tens of seconds to import models; warm
     # it in the background so online OCR and document reading are usable first.
@@ -1713,7 +1801,7 @@ def main() -> int:
     http_ready, http_status, http_detail = base_launcher.wait_for_http(url, timeout=8)
     base_launcher.log(
         f"[READY] main={http_ready}/{http_status} "
-        f"ocr=warming batch=excluded runtime={_runtime_status()}"
+        f"ocr=warming batch={'starting' if plo_available else 'disabled'} runtime={_runtime_status()}"
     )
     if not http_ready:
         base_launcher.log(f"[FATAL] main HTTP failed: {http_detail}")
@@ -1727,7 +1815,7 @@ def main() -> int:
         )
         base_launcher.log(
             f"[READY] auxiliary ocr={ocr_ready}/{ocr_status} "
-            f"batch=excluded runtime={_runtime_status()}"
+            f"batch={'starting' if plo_available else 'disabled'} runtime={_runtime_status()}"
         )
         if not ocr_ready:
             base_launcher.log(f"[WARN] external OCR HTTP failed: {ocr_detail}")

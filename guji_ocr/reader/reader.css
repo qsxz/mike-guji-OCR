@@ -3712,3 +3712,147 @@ body.theme-qingjian .fa-solid,
 body.theme-qingjian .fa-regular { font-family: "Font Awesome 6 Free" !important; }
 body.theme-qingjian .fab,
 body.theme-qingjian .fa-brands { font-family: "Font Awesome 6 Brands" !important; }
+
+#ocrToolPanel > #ocrMainStatusBar {
+    box-sizing: border-box;
+    flex: 0 0 auto;
+    min-height: 24px;
+}
+
+/* ====== 竖屏工具收纳（V7.8.1，仅手机竖屏生效） ====== */
+/* 1) 面板始终上下分区，覆盖 setOcrLayout 写入的行内 flex-direction；
+   2) 纵向视图的左右竖排侧栏不参与布局，工具统一交给底部工具栏；
+   3) 底部工具栏默认收起，只留一条“点击展开工具栏”；展开后点右上角折叠符号收起。 */
+@media (max-width: 760px) {
+    #ocrToolPanel .ocr-panel-content { flex-direction: column !important; }
+    #ocrLeftPane, #ocrRightPane { height: auto !important; }
+
+    #ocrVerticalLeftBar, #ocrVerticalRightBar,
+    #ocrVerticalLeftResizer, #ocrVerticalRightResizer { display: none !important; }
+    #toggleViewBtn { display: none !important; }
+
+    /* 手机竖屏隐藏的按钮/模块：颜色块、B/I/U/A 格式组、部分 AI 与外部检索按钮 */
+    .mike-mobile-hide { display: none !important; }
+
+    /* 第三行“OCR 外部服务直达”在竖屏隐藏，避免工具栏过高 */
+    #ocrOcrServiceRow { display: none !important; }
+
+    /* 竖屏不显示“右键OCR / 截图OCR”（桌面右键菜单与截图功能，手机端用不到） */
+    #quickOcrButtons { display: none !important; }
+
+    /* 竖屏不显示顶栏“隐藏/显示OCR结果”按钮（竖屏本就上下分区，无需折叠） */
+    #readerRightPaneToggle { display: none !important; }
+
+    /* 竖屏不显示图版预览框内的缩放控制模块 */
+    #ocrZoomControls, #ocrZoomControls.ocr-preview-zoom-controls { display: none !important; }
+
+    /* 状态栏：运行日志紧靠“关于”，由它吸收本行剩余空间 */
+    #runtimeLogButton { margin-left: auto !important; }
+
+    /* 竖屏不显示右上角全屏按钮 */
+    #ocrFullScreenBtn { display: none !important; }
+
+    /* 顶栏动作区允许换行：OCR/AI 引擎各占一侧，选择框加宽避免下拉符号溢出 */
+    #ocrHeaderActionRow { flex-wrap: wrap !important; row-gap: 4px; }
+    #ocrAiEngineModule { order: -1 !important; margin-right: 2px !important; }
+    #ocrEngineModule { order: 1 !important; margin-left: auto !important; }
+    #ocrEngineModule > span:first-child,
+    #ocrAiEngineModule > span:first-child { display: none !important; }
+
+    /* 图版预览：隐藏左右翻页大按钮 */
+    .ocr-side-page-btn { display: none !important; }
+
+    /* 上传感应区缩小到约一半，并隐藏“支持拖拽、粘贴（Ctrl+V）” */
+    #ocrNoFileHint {
+        width: 150px !important; max-width: 150px !important;
+        margin-top: 10px !important; padding: 6px !important; border-radius: 12px !important;
+    }
+    #ocrNoFileHint > div:first-child { margin-bottom: 6px !important; }
+    #ocrNoFileHint .text-7xl { font-size: 1.7rem !important; }
+    #ocrNoFileHint .text-\[13px\] { font-size: 8px !important; padding: 0 !important; }
+    #ocrNoFileHint .space-y-2 > p:first-child { font-size: 11px !important; }
+    #ocrNoFileHint .space-y-2 > p:last-child { display: none !important; }
+
+    /* 收起状态：工具栏本体不占高度（展开/收起入口在格式条右侧） */
+    #ocrToolbarBottom.mike-mobile-collapsed { padding: 0 !important; border-top: 0 !important; min-height: 0 !important; }
+    #ocrToolbarBottom.mike-mobile-collapsed #ocrToolbarContent { display: none !important; }
+    #ocrToolbarToggleBtn { display: none !important; }
+    /* 折叠条不再单独占一行，展开/收起符号并入格式条右侧 */
+    #ocrToolbarCollapsed { display: none !important; }
+
+    /* 格式条：竖屏隐藏模型胶囊，右侧放「模式切换 + 展开/收起符号」 */
+    .ocr-editor-bottombar { margin-right: 6px !important; gap: 6px !important; }
+    .ocr-editor-bottombar > div[style*="margin-left:auto"] { gap: 6px !important; }
+    #ocrModelNameDisplay { display: none !important; }
+
+    #mikeMobileFormatActions {
+        display: flex !important; align-items: center; gap: 5px;
+        flex: none; margin-left: auto !important;
+    }
+    /* 古籍OCR / AI古文研读：合并为一枚切换按钮，按钮文字为“将要切换到的模式” */
+    #mikeMobileModeToggle {
+        flex: none; height: 24px; padding: 0 10px; border-radius: 999px;
+        display: inline-flex; align-items: center; justify-content: center;
+        background: #eef2ff; border: 1px solid #c7d2fe; color: #4338ca;
+        font-size: 10px; font-weight: 700; line-height: 1; white-space: nowrap;
+        cursor: pointer; box-shadow: 0 1px 2px rgba(0,0,0,.06);
+        transition: background 0.15s, border-color 0.15s;
+    }
+    #mikeMobileModeToggle:hover { background: #e0e7ff; border-color: #a5b4fc; }
+    #mikeMobileModeToggle.is-ai-study { background: #ecfdf5; border-color: #a7f3d0; color: #047857; }
+    #mikeMobileModeToggle.is-ai-study:hover { background: #d1fae5; border-color: #6ee7b7; }
+    #mikeMobileBarToggle {
+        flex: none; width: 24px; height: 24px; padding: 0; border-radius: 999px;
+        display: flex; align-items: center; justify-content: center;
+        background: #fff; border: 1px solid #e2e8f0; color: #475569;
+        font-size: 11px; line-height: 1; cursor: pointer;
+        box-shadow: 0 1px 2px rgba(0,0,0,.06); transition: background 0.15s;
+    }
+    #mikeMobileBarToggle:hover { background: #f1f5f9; color: #0f172a; }
+
+    /* ===== 竖屏下拉选择器（OCR引擎 / AI引擎 / 主题）===== */
+    /* 顶部动作行原本 overflow:auto，会把绝对定位的下拉菜单裁成一条线 */
+    #ocrHeaderActionRow { overflow: visible !important; }
+
+    /* AI引擎菜单：源码用的是 w-[262px]，但本地 tailwind.generated.css 没有这个类，
+       宽度会塌成 2px，这里补回固定宽度；并改为从选择框左缘向右展开，避免超出屏左。 */
+    #ocrAiModelOptions {
+        width: 262px !important; min-width: 262px !important;
+        max-width: calc(100vw - 16px) !important;
+        left: 0 !important; right: auto !important;
+        max-height: 52vh !important;
+        z-index: 12010 !important;
+    }
+    /* OCR引擎菜单：同样按屏宽兜底，避免窄屏横向溢出 */
+    #ocrApiList {
+        max-width: calc(100vw - 16px) !important;
+        max-height: 52vh !important;
+        z-index: 12010 !important;
+    }
+    /* 主题菜单：抬高层级，点开后不被后续内容盖住；右对齐按钮，避免横向溢出 */
+    #themeDropdown {
+        z-index: 12010 !important;
+        min-width: 132px !important;
+        left: auto !important;
+        right: 0 !important;
+    }
+    #themeDropdown .theme-option { padding-top: 9px !important; padding-bottom: 9px !important; }
+    /* 顶栏提升层级：内容区 .ocr-pane-header 是 z-index:1005，顶栏必须更高，
+       否则下拉菜单会被它盖住，看着像“点了没打开”。 */
+    #ocrToolPanel #ocrHeaderBar { position: relative !important; z-index: 11050 !important; }
+    /* 右侧菜单：限制宽度并右对齐，避免在窄屏向右溢出屏幕 */
+    #ocrToolPanel #ocrReaderDividerDropdown,
+    #ocrToolPanel #ocrCenterlineDropdown,
+    #ocrToolPanel #ocrAiCheckMenu,
+    #ocrToolPanel #ocrExportMenu,
+    #ocrToolPanel #ocrTtsMenu { max-width: calc(100vw - 12px) !important; }
+    #ocrToolPanel #ocrReaderDividerDropdown { left: auto !important; right: 0 !important; }
+
+    /* 菜单项加大触摸热区 */
+    #ocrApiList .ocr-dropdown-item, #ocrAiModelOptions .ocr-dropdown-item,
+    #ocrApiList > div, #ocrAiModelOptions > div { min-height: 30px; }
+}
+
+/* AI 引擎下拉：HTML 用的 w-[262px] 未出现在 tailwind.generated.css 中，
+   宽度会塌成一条线（桌面与竖屏都会），这里按设计宽度补齐。 */
+#ocrAiModelOptions { width: 262px; min-width: 262px; max-width: calc(100vw - 16px); }
